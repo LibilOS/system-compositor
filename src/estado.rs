@@ -1,0 +1,470 @@
+//! Lo que sabe el compositor, y qué hace con cada ventana y cada capa.
+use crate::{pantalla::Pantalla, protocolos::{Copia, Salidas, Tareas}};
+use smithay::{
+    delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_input_method_manager, delegate_layer_shell, delegate_output, delegate_primary_selection, delegate_seat, delegate_shm, delegate_text_input_manager, delegate_viewporter, delegate_virtual_keyboard_manager, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
+    backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
+    desktop::{find_popup_root_surface, layer_map_for_output, LayerSurface, PopupKind, PopupManager, Window, WindowSurfaceType},
+    input::{keyboard::XkbConfig, pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
+    output::Output,
+    reexports::{calloop::{LoopHandle, LoopSignal}, wayland_protocols::xdg::{decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as Marco, shell::server::xdg_toplevel::State as X}, wayland_server::{backend::{ClientData, ClientId, DisconnectReason}, protocol::{wl_buffer, wl_output::WlOutput, wl_seat, wl_surface::WlSurface}, Client, Display, DisplayHandle, Resource}},
+    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
+    wayland::{
+        buffer::BufferHandler, compositor::{get_parent, is_sync_subsurface, with_states, CompositorClientState, CompositorHandler, CompositorState}, cursor_shape::CursorShapeManagerState,
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier}, fractional_scale::{with_fractional_scale, FractionalScaleHandler, FractionalScaleManagerState},
+        input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface as ImePopup}, output::{OutputHandler, OutputManagerState},
+        selection::{data_device::{set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler}, primary_selection::{set_primary_focus, PrimarySelectionHandler, PrimarySelectionState}, wlr_data_control::{DataControlHandler, DataControlState}, SelectionHandler},
+        shell::{wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as CapaWl, LayerSurfaceData, WlrLayerShellHandler, WlrLayerShellState}, xdg::{decoration::{XdgDecorationHandler, XdgDecorationState}, PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData}},
+        shm::{ShmHandler, ShmState}, tablet_manager::TabletSeatHandler, text_input::TextInputManagerState, viewporter::ViewporterState, virtual_keyboard::VirtualKeyboardManagerState, xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
+    },
+};
+
+#[derive(Default)]
+pub struct Cliente { comp: CompositorClientState }
+impl ClientData for Cliente {
+    fn initialized(&self, _: ClientId) {}
+    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
+/// Una ventana abierta. `llena`: la app pidió toda la pantalla, sin barras.
+pub struct Tarea { pub id: u32, pub v: Window, pub llena: bool, pub lista: bool }
+pub struct Comp {
+    pub dh: DisplayHandle,
+    pub bucle: LoopHandle<'static, Comp>,
+    pub fin: LoopSignal,
+    pub inicio: std::time::Instant,
+    pub salida: Option<Output>,
+    pub pantalla: Pantalla,
+    pub encendida: bool,
+    pub sucia: bool,
+    /// De la más antigua a la más reciente; la última que no está minimizada es la que se ve.
+    pub tareas: Vec<Tarea>,
+    pub activa: Option<u32>,
+    pub sigue_id: u32,
+    pub globos: PopupManager,
+    pub agarrados: Vec<PopupSurface>,
+    pub seat: Seat<Comp>,
+    pub copias: Vec<Copia>,
+    pub lista: Tareas,
+    pub salidas: Salidas,
+    comp: CompositorState,
+    xdg: XdgShellState,
+    capas: WlrLayerShellState,
+    shm: ShmState,
+    pub dmabuf: DmabufState,
+    pub asientos: SeatState<Comp>,
+    datos: DataDeviceState,
+    primaria: PrimarySelectionState,
+    control: DataControlState,
+    activacion: XdgActivationState,
+    _otros: (OutputManagerState, XdgDecorationState, FractionalScaleManagerState, ViewporterState, TextInputManagerState, InputMethodManagerState, VirtualKeyboardManagerState, CursorShapeManagerState),
+}
+impl Comp {
+    pub fn nuevo(d: &Display<Self>, bucle: LoopHandle<'static, Self>, fin: LoopSignal) -> Result<Self, crate::Error> {
+        let dh = d.handle();
+        let mut asientos = SeatState::new();
+        let mut seat = asientos.new_wl_seat(&dh, "seat0");
+        seat.add_keyboard(XkbConfig { layout: "latam", ..Default::default() }, 400, 30).or_else(|_| seat.add_keyboard(XkbConfig::default(), 400, 30))?;
+        seat.add_pointer();
+        seat.add_touch();
+        let primaria = PrimarySelectionState::new::<Self>(&dh);
+        crate::protocolos::anunciar(&dh);
+        Ok(Self {
+            comp: CompositorState::new::<Self>(&dh), xdg: XdgShellState::new::<Self>(&dh), capas: WlrLayerShellState::new::<Self>(&dh), shm: ShmState::new::<Self>(&dh, vec![]), dmabuf: DmabufState::new(),
+            datos: DataDeviceState::new::<Self>(&dh), control: DataControlState::new::<Self, _>(&dh, Some(&primaria), |_| true), primaria, activacion: XdgActivationState::new::<Self>(&dh),
+            _otros: (OutputManagerState::new_with_xdg_output::<Self>(&dh), XdgDecorationState::new::<Self>(&dh), FractionalScaleManagerState::new::<Self>(&dh), ViewporterState::new::<Self>(&dh), TextInputManagerState::new::<Self>(&dh), InputMethodManagerState::new::<Self, _>(&dh, |_| true), VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true), CursorShapeManagerState::new::<Self>(&dh)),
+            dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, sucia: true, tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(),
+        })
+    }
+    pub fn repasar(&mut self) {
+        self.globos.cleanup();
+        if let Some(o) = &self.salida {
+            layer_map_for_output(o).cleanup();
+        }
+        self.agarrados.retain(PopupSurface::alive);
+        self.pintar();
+    }
+    pub fn tarea(&self) -> Option<&Tarea> {
+        self.activa.and_then(|i| self.tareas.iter().find(|t| t.id == i))
+    }
+    pub fn todo(&self) -> Rectangle<i32, Logical> {
+        let Some(o) = &self.salida else { return Rectangle::default() };
+        let t = o.current_transform().transform_size(o.current_mode().map_or((1, 1).into(), |m| m.size)).to_f64().to_logical(o.current_scale().fractional_scale()).to_i32_round();
+        Rectangle::from_size(t)
+    }
+    /// Lo que dejan libre las barras y el teclado.
+    pub fn libre(&self) -> Rectangle<i32, Logical> {
+        self.salida.as_ref().map_or_else(Rectangle::default, |o| layer_map_for_output(o).non_exclusive_zone())
+    }
+    /// Dónde va cada ventana: las principales llenan; los diálogos, centrados y nunca más grandes que el sitio.
+    pub fn sitio(&self, t: &Tarea) -> Rectangle<i32, Logical> {
+        let z = if t.llena { self.todo() } else { self.libre() };
+        let hija = t.v.toplevel().is_some_and(|x| x.parent().is_some());
+        let g = t.v.geometry().size;
+        if !hija || g.w == 0 {
+            return z;
+        }
+        let s = (g.w.min(z.size.w), g.h.min(z.size.h));
+        Rectangle::new((z.loc.x + (z.size.w - s.0) / 2, z.loc.y + (z.size.h - s.1) / 2).into(), s.into())
+    }
+    pub fn acomodar(&mut self) {
+        let activa = self.activa;
+        for t in &self.tareas {
+            let Some(x) = t.v.toplevel() else { continue };
+            let z = if t.llena { self.todo() } else { self.libre() };
+            let hija = x.parent().is_some();
+            x.with_pending_state(|s| {
+                s.size = (!hija).then_some(z.size);
+                s.bounds = Some(z.size);
+                if hija { s.states.unset(X::Maximized) } else { s.states.set(X::Maximized) };
+                if t.llena { s.states.set(X::Fullscreen) } else { s.states.unset(X::Fullscreen) };
+                if activa == Some(t.id) { s.states.set(X::Activated) } else { s.states.unset(X::Activated) };
+            });
+            if x.is_initial_configure_sent() {
+                x.send_pending_configure();
+            }
+        }
+        self.sucia = true;
+    }
+    pub fn activar(&mut self, id: Option<u32>) {
+        self.activa = id;
+        if let Some(i) = id.and_then(|i| self.tareas.iter().position(|t| t.id == i)) {
+            let t = self.tareas.remove(i);
+            self.tareas.push(t);
+        }
+        self.acomodar();
+        self.enfocar();
+        self.avisar_tareas();
+    }
+    /// El teclado va a una capa que lo exija; si no, a la app que se ve.
+    pub fn enfocar(&mut self) {
+        let capa = self.salida.as_ref().and_then(|o| {
+            let m = layer_map_for_output(o);
+            let r = m.layers().rev().find(|l| l.can_receive_keyboard_focus() && l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive && matches!(l.layer(), Layer::Top | Layer::Overlay)).map(|l| l.wl_surface().clone());
+            r
+        });
+        let f = capa.or_else(|| self.tarea().and_then(|t| t.v.toplevel()).map(|t| t.wl_surface().clone()));
+        if let Some(k) = self.seat.get_keyboard() {
+            if k.current_focus() != f {
+                k.set_focus(self, f, SERIAL_COUNTER.next_serial());
+            }
+        }
+    }
+    /// Capas y su lugar, de la más alta a la más baja dentro de cada nivel. Se copia para no retener el mapa,
+    /// que `libre` también necesita.
+    pub fn capas_ahora(&self) -> Vec<(Layer, LayerSurface, Point<i32, Logical>)> {
+        let Some(o) = &self.salida else { return vec![] };
+        let m = layer_map_for_output(o);
+        let l = m.layers().rev().filter_map(|l| Some((l.layer(), l.clone(), m.layer_geometry(l)?.loc))).collect();
+        l
+    }
+    /// Qué hay bajo un punto, de arriba hacia abajo.
+    pub fn bajo(&self, p: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let l = self.capas_ahora();
+        let capa = |k: Layer| l.iter().filter(|x| x.0 == k).find_map(|(_, l, g)| l.surface_under(p - g.to_f64(), WindowSurfaceType::ALL).map(|(s, q)| (s, (q + *g).to_f64())));
+        let llena = self.tarea().is_some_and(|t| t.llena);
+        capa(Layer::Overlay).or_else(|| if llena { None } else { capa(Layer::Top) })
+            .or_else(|| self.visibles().into_iter().rev().find_map(|t| {
+                let q = self.sitio(t).loc - t.v.geometry().loc;
+                t.v.surface_under(p - q.to_f64(), WindowSurfaceType::ALL).map(|(s, r)| (s, (r + q).to_f64()))
+            }))
+            .or_else(|| capa(Layer::Bottom)).or_else(|| capa(Layer::Background))
+    }
+    /// La app activa, y si es un diálogo, también lo que hay debajo.
+    pub fn visibles(&self) -> Vec<&Tarea> {
+        let Some(a) = self.tarea() else { return vec![] };
+        let mut l = vec![a];
+        let mut p = a.v.toplevel().and_then(ToplevelSurface::parent);
+        while let Some(s) = p.take() {
+            if let Some(t) = self.tareas.iter().find(|t| t.v.toplevel().is_some_and(|x| *x.wl_surface() == s)) {
+                if l.len() > 8 {
+                    break;
+                }
+                p = t.v.toplevel().and_then(ToplevelSurface::parent);
+                l.insert(0, t);
+            }
+        }
+        l
+    }
+    pub fn soltar_globos(&mut self, tocada: Option<&WlSurface>) {
+        if self.agarrados.is_empty() || tocada.is_some_and(|s| self.agarrados.iter().any(|g| raiz(s) == *g.wl_surface())) {
+            return;
+        }
+        for g in self.agarrados.drain(..).rev() {
+            g.send_popup_done();
+        }
+    }
+    fn de(&self, s: &WlSurface) -> Option<usize> {
+        self.tareas.iter().position(|t| t.v.toplevel().is_some_and(|x| x.wl_surface() == s))
+    }
+}
+pub fn raiz(s: &WlSurface) -> WlSurface {
+    let mut r = s.clone();
+    while let Some(p) = get_parent(&r) {
+        r = p;
+    }
+    r
+}
+
+impl CompositorHandler for Comp {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.comp
+    }
+    fn client_compositor_state<'a>(&self, c: &'a Client) -> &'a CompositorClientState {
+        static NADA: std::sync::OnceLock<CompositorClientState> = std::sync::OnceLock::new();
+        c.get_data::<Cliente>().map_or_else(|| NADA.get_or_init(Default::default), |x| &x.comp)
+    }
+    fn commit(&mut self, s: &WlSurface) {
+        on_commit_buffer_handler::<Self>(s);
+        self.sucia = true;
+        if is_sync_subsurface(s) {
+            return;
+        }
+        let r = raiz(s);
+        self.globos.commit(s);
+        if let Some(PopupKind::Xdg(p)) = self.globos.find_popup(&r) {
+            if !p.is_initial_configure_sent() {
+                let _ = p.send_configure();
+            }
+        }
+        if let Some(i) = self.de(&r) {
+            let t = &self.tareas[i];
+            t.v.on_commit();
+            let Some(x) = t.v.toplevel().cloned() else { return };
+            if !x.is_initial_configure_sent() {
+                self.acomodar();
+                x.send_configure();
+            } else if !self.tareas[i].lista && with_states(&r, |d| d.cached_state.get::<smithay::wayland::compositor::SurfaceAttributes>().current().buffer.is_some()) || t_tiene(&self.tareas[i].v) && !self.tareas[i].lista {
+                self.tareas[i].lista = true;
+                let id = self.tareas[i].id;
+                self.activar(Some(id));
+            }
+            return;
+        }
+        let Some(o) = self.salida.clone() else { return };
+        let mut m = layer_map_for_output(&o);
+        if m.layer_for_surface(&r, WindowSurfaceType::TOPLEVEL).is_some() {
+            let hecho = with_states(&r, |d| d.data_map.get::<LayerSurfaceData>().and_then(|x| x.lock().ok().map(|x| x.initial_configure_sent)).unwrap_or(true));
+            let antes = m.non_exclusive_zone();
+            m.arrange();
+            if !hecho {
+                if let Some(l) = m.layer_for_surface(&r, WindowSurfaceType::TOPLEVEL) {
+                    l.layer_surface().send_configure();
+                }
+            }
+            let cambia = m.non_exclusive_zone() != antes;
+            drop(m);
+            if cambia {
+                self.acomodar();
+            }
+            self.enfocar();
+        }
+    }
+}
+fn t_tiene(v: &Window) -> bool {
+    v.bbox().size.w > 0
+}
+impl BufferHandler for Comp {
+    fn buffer_destroyed(&mut self, _: &wl_buffer::WlBuffer) {}
+}
+impl ShmHandler for Comp {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm
+    }
+}
+impl DmabufHandler for Comp {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf
+    }
+    fn dmabuf_imported(&mut self, _: &DmabufGlobal, b: Dmabuf, n: ImportNotifier) {
+        if self.pantalla.acepta(&b) { let _ = n.successful::<Self>(); } else { n.failed() }
+    }
+}
+impl SeatHandler for Comp {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.asientos
+    }
+    fn focus_changed(&mut self, seat: &Seat<Self>, f: Option<&WlSurface>) {
+        let c = f.and_then(|s| self.dh.get_client(s.id()).ok());
+        set_data_device_focus(&self.dh, seat, c.clone());
+        set_primary_focus(&self.dh, seat, c);
+    }
+    fn cursor_image(&mut self, _: &Seat<Self>, _: CursorImageStatus) {}
+}
+impl TabletSeatHandler for Comp {}
+impl SelectionHandler for Comp {
+    type SelectionUserData = ();
+}
+impl DataDeviceHandler for Comp {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.datos
+    }
+}
+impl ClientDndGrabHandler for Comp {}
+impl ServerDndGrabHandler for Comp {}
+impl PrimarySelectionHandler for Comp {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primaria
+    }
+}
+impl DataControlHandler for Comp {
+    fn data_control_state(&self) -> &DataControlState {
+        &self.control
+    }
+}
+impl OutputHandler for Comp {}
+impl FractionalScaleHandler for Comp {
+    fn new_fractional_scale(&mut self, s: WlSurface) {
+        let e = self.salida.as_ref().map_or(1.0, |o| o.current_scale().fractional_scale());
+        with_states(&s, |d| with_fractional_scale(d, |f| f.set_preferred_scale(e)));
+    }
+}
+impl InputMethodHandler for Comp {
+    fn new_popup(&mut self, _: ImePopup) {}
+    fn dismiss_popup(&mut self, _: ImePopup) {}
+    fn popup_repositioned(&mut self, _: ImePopup) {}
+    fn parent_geometry(&self, _: &WlSurface) -> Rectangle<i32, Logical> {
+        self.libre()
+    }
+}
+impl XdgActivationHandler for Comp {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.activacion
+    }
+    fn request_activation(&mut self, _: XdgActivationToken, d: XdgActivationTokenData, s: WlSurface) {
+        // Solo con un permiso reciente: una app no puede ponerse delante por su cuenta.
+        if d.timestamp.elapsed().as_secs() < 10 && d.serial.is_some() {
+            if let Some(i) = self.de(&s) {
+                let id = self.tareas[i].id;
+                self.activar(Some(id));
+            }
+        }
+    }
+}
+impl XdgDecorationHandler for Comp {
+    fn new_decoration(&mut self, t: ToplevelSurface) {
+        t.with_pending_state(|s| s.decoration_mode = Some(Marco::ServerSide));
+    }
+    fn request_mode(&mut self, t: ToplevelSurface, _: Marco) {
+        self.new_decoration(t);
+    }
+    fn unset_mode(&mut self, t: ToplevelSurface) {
+        self.new_decoration(t);
+    }
+}
+impl WlrLayerShellHandler for Comp {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.capas
+    }
+    fn new_layer_surface(&mut self, s: CapaWl, _: Option<WlOutput>, _: Layer, n: String) {
+        if let Some(o) = &self.salida {
+            let _ = layer_map_for_output(o).map_layer(&LayerSurface::new(s, n));
+        }
+    }
+    fn new_popup(&mut self, _: CapaWl, _: PopupSurface) {}
+    fn layer_destroyed(&mut self, s: CapaWl) {
+        if let Some(o) = self.salida.clone() {
+            let mut m = layer_map_for_output(&o);
+            let l = m.layers().find(|l| *l.layer_surface() == s).cloned();
+            if let Some(l) = l {
+                m.unmap_layer(&l);
+            }
+        }
+        self.acomodar();
+        self.enfocar();
+    }
+}
+impl XdgShellHandler for Comp {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg
+    }
+    fn new_toplevel(&mut self, s: ToplevelSurface) {
+        self.sigue_id += 1;
+        self.tareas.push(Tarea { id: self.sigue_id, v: Window::new_wayland_window(s), llena: false, lista: false });
+    }
+    fn new_popup(&mut self, s: PopupSurface, p: PositionerState) {
+        self.colocar(&s, p);
+        let _ = self.globos.track_popup(PopupKind::Xdg(s));
+    }
+    fn reposition_request(&mut self, s: PopupSurface, p: PositionerState, t: u32) {
+        self.colocar(&s, p);
+        s.send_repositioned(t);
+    }
+    fn grab(&mut self, s: PopupSurface, _: wl_seat::WlSeat, _: Serial) {
+        self.agarrados.push(s);
+    }
+    fn fullscreen_request(&mut self, s: ToplevelSurface, _: Option<WlOutput>) {
+        self.llenar(&s, true);
+    }
+    fn unfullscreen_request(&mut self, s: ToplevelSurface) {
+        self.llenar(&s, false);
+    }
+    fn toplevel_destroyed(&mut self, s: ToplevelSurface) {
+        let Some(i) = self.de(s.wl_surface()) else { return };
+        let t = self.tareas.remove(i);
+        self.cerrar_tarea(t.id);
+        if self.activa == Some(t.id) {
+            // Vuelve a su madre si la tenía; si no, el inicio decide.
+            let m = s.parent().and_then(|p| self.de(&p)).map(|i| self.tareas[i].id);
+            self.activar(m);
+        }
+    }
+    fn app_id_changed(&mut self, _: ToplevelSurface) {
+        self.avisar_tareas();
+    }
+    fn title_changed(&mut self, _: ToplevelSurface) {
+        self.avisar_tareas();
+    }
+    fn parent_changed(&mut self, _: ToplevelSurface) {
+        self.acomodar();
+    }
+}
+impl Comp {
+    fn llenar(&mut self, s: &ToplevelSurface, si: bool) {
+        if let Some(i) = self.de(s.wl_surface()) {
+            self.tareas[i].llena = si;
+        }
+        self.acomodar();
+        s.send_configure();
+        self.avisar_tareas();
+    }
+    /// Un menú nunca queda fuera de la pantalla.
+    fn colocar(&self, s: &PopupSurface, p: PositionerState) {
+        let origen = find_popup_root_surface(&PopupKind::Xdg(s.clone())).ok().and_then(|r| {
+            if let Some(i) = self.de(&r) {
+                return Some(self.sitio(&self.tareas[i]).loc);
+            }
+            let m = layer_map_for_output(self.salida.as_ref()?);
+            let g = m.layer_for_surface(&r, WindowSurfaceType::TOPLEVEL).and_then(|l| m.layer_geometry(l)).map(|g| g.loc);
+            g
+        }).unwrap_or_default() + smithay::desktop::get_popup_toplevel_coords(&PopupKind::Xdg(s.clone()));
+        let mut z = self.libre();
+        z.loc -= origen;
+        s.with_pending_state(|e| {
+            e.geometry = p.get_unconstrained_geometry(z);
+            e.positioner = p;
+        });
+    }
+    pub fn rotulos(t: &Tarea) -> (String, String) {
+        t.v.toplevel().map(|x| with_states(x.wl_surface(), |d| d.data_map.get::<XdgToplevelSurfaceData>().and_then(|r| r.lock().ok().map(|r| (r.title.clone().unwrap_or_default(), r.app_id.clone().unwrap_or_default()))).unwrap_or_default())).unwrap_or_default()
+    }
+}
+delegate_compositor!(Comp);
+delegate_shm!(Comp);
+delegate_dmabuf!(Comp);
+delegate_seat!(Comp);
+delegate_data_device!(Comp);
+delegate_primary_selection!(Comp);
+delegate_data_control!(Comp);
+delegate_output!(Comp);
+delegate_fractional_scale!(Comp);
+delegate_viewporter!(Comp);
+delegate_text_input_manager!(Comp);
+delegate_input_method_manager!(Comp);
+delegate_virtual_keyboard_manager!(Comp);
+delegate_cursor_shape!(Comp);
+delegate_xdg_activation!(Comp);
+delegate_xdg_decoration!(Comp);
+delegate_xdg_shell!(Comp);
+delegate_layer_shell!(Comp);

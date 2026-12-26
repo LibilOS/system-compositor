@@ -1,0 +1,6 @@
+libilos-compositor (0.1.0) trixie; urgency=medium
+
+  * Primera versión: una app a la vez, capas, teclado propio, copias de
+    pantalla, giro, energía y lista de ventanas.
+
+ -- LibilOS <libilos@localhost>  Sat, 26 Dec 2026 04:00:00 -0600

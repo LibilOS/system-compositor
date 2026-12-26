@@ -1,0 +1,190 @@
+//! Dónde se pinta: el panel del teléfono (DRM y GPU) o una pantalla virtual en memoria.
+use crate::{dibujo::FONDO, estado::Comp, Error};
+use smithay::{
+    backend::{
+        allocator::{dmabuf::Dmabuf, gbm::{GbmAllocator, GbmBufferFlags, GbmDevice}, Fourcc},
+        drm::{compositor::{DrmCompositor, FrameFlags}, exporter::gbm::GbmFramebufferExporter, DrmDevice, DrmDeviceFd, DrmEvent},
+        egl::{EGLContext, EGLDisplay}, libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::{gles::{GlesRenderbuffer, GlesRenderer}, pixman::PixmanRenderer, ImportDma},
+        session::{libseat::LibSeatSession, Event as Sesion, Session},
+    },
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    reexports::{calloop::timer::{TimeoutAction, Timer}, drm::control::{connector, Device as _, ModeTypeFlags}, input::Libinput, pixman::Image, rustix::fs::OFlags},
+    utils::{DeviceFd, Physical, Size, Transform},
+};
+use std::{collections::HashMap, time::Duration};
+
+type Tubo = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+pub struct Panel { pub r: GlesRenderer, tubo: Tubo, drm: DrmDevice, espera: bool, _sesion: LibSeatSession }
+pub enum Pantalla { Ninguna, Virtual(Box<PixmanRenderer>), Panel(Box<Panel>) }
+impl Pantalla {
+    pub fn acepta(&mut self, b: &Dmabuf) -> bool {
+        match self {
+            Self::Panel(p) => p.r.import_dmabuf(b, None).is_ok(),
+            Self::Virtual(r) => r.import_dmabuf(b, None).is_ok(),
+            Self::Ninguna => false,
+        }
+    }
+}
+type Conf = HashMap<String, HashMap<String, String>>;
+pub fn a_giro(x: &str) -> Transform {
+    match x { "90" => Transform::_90, "180" => Transform::_180, "270" => Transform::_270, _ => Transform::Normal }
+}
+fn salida(c: &mut Comp, nombre: &str, modo: Mode, mm: (i32, i32), conf: &Conf) {
+    let o = Output::new(nombre.into(), PhysicalProperties { size: mm.into(), subpixel: Subpixel::Unknown, make: "LibilOS".into(), model: nombre.into() });
+    let f = conf.get(&format!("output:{nombre}"));
+    let d = |k: &str| f.and_then(|m| m.get(k));
+    // Sin indicación: que lo ancho mida unos 400 puntos, como en cualquier teléfono.
+    let e = d("scale").and_then(|x| x.parse::<f64>().ok()).filter(|x| (0.5..=6.0).contains(x)).unwrap_or(f64::from(modo.size.w) / 405.0).max(1.0);
+    // El protocolo cuenta en 120 partes: así no queda una línea sin pintar en el borde.
+    let e = (e * 120.0).round() / 120.0;
+    o.create_global::<Comp>(&c.dh);
+    o.change_current_state(Some(modo), Some(d("rotate").map_or(Transform::Normal, |x| a_giro(x))), Some(Scale::Fractional(e)), Some((0, 0).into()));
+    o.set_preferred(modo);
+    c.salida = Some(o);
+}
+pub fn iniciar(c: &mut Comp, conf: &Conf, virtual_: bool) -> Result<(), Error> {
+    if !virtual_ {
+        return panel(c, conf);
+    }
+    let m: Size<i32, Physical> = conf.get("output:HEADLESS-1").and_then(|m| m.get("mode")).and_then(|x| x.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?).into())).unwrap_or_else(|| (1080, 2400).into());
+    salida(c, "HEADLESS-1", Mode { size: m, refresh: 60_000 }, (0, 0), conf);
+    c.pantalla = Pantalla::Virtual(Box::new(PixmanRenderer::new()?));
+    c.bucle.insert_source(Timer::immediate(), |_, (), c| {
+        c.pintar();
+        TimeoutAction::ToDuration(Duration::from_millis(16))
+    })?;
+    Ok(())
+}
+fn panel(c: &mut Comp, conf: &Conf) -> Result<(), Error> {
+    let (mut sesion, avisos) = LibSeatSession::new()?;
+    let ruta = std::env::var("LIBILOS_DRM").ok().map(Into::into).or(smithay::backend::udev::primary_gpu(sesion.seat())?).ok_or("No hay pantalla.")?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(sesion.open(&ruta, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)?));
+    let (mut drm, eventos) = DrmDevice::new(fd.clone(), true)?;
+    let gbm = GbmDevice::new(fd.clone())?;
+    // SAFETY: el dispositivo GBM vive mientras viva el dibujante.
+    let r = unsafe { GlesRenderer::new(EGLContext::new(&EGLDisplay::new(gbm.clone())?)?)? };
+    let formatos: Vec<_> = r.dmabuf_formats().into_iter().collect();
+    let origen = smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(smithay::reexports::rustix::fs::fstat(&fd)?.st_rdev as _, formatos.clone()).build()?;
+    c.dmabuf.create_global_with_default_feedback::<Comp>(&c.dh, &origen);
+    let rec = drm.resource_handles()?;
+    let con = rec.connectors().iter().filter_map(|x| drm.get_connector(*x, true).ok()).find(|x| x.state() == connector::State::Connected && !x.modes().is_empty()).ok_or("La pantalla no responde.")?;
+    let modo = *con.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).unwrap_or(&con.modes()[0]);
+    let crtc = con.encoders().iter().filter_map(|e| drm.get_encoder(*e).ok()).flat_map(|e| rec.filter_crtcs(e.possible_crtcs())).next().ok_or("La pantalla no tiene salida libre.")?;
+    let s = drm.create_surface(crtc, modo, &[con.handle()])?;
+    let mm = con.size().unwrap_or((0, 0));
+    salida(c, &format!("{}-{}", con.interface().as_str(), con.interface_id()), Mode::from(modo), (mm.0 as i32, mm.1 as i32), conf);
+    let o = c.salida.clone().ok_or("sin salida")?;
+    let tubo = DrmCompositor::new(&o, s, None, GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT), GbmFramebufferExporter::new(gbm.clone(), None), [Fourcc::Xrgb8888, Fourcc::Argb8888], formatos, (64, 64).into(), None)?;
+    c.bucle.insert_source(eventos, |e, _, c| match e {
+        DrmEvent::VBlank(_) => {
+            if let Pantalla::Panel(p) = &mut c.pantalla {
+                let _ = p.tubo.frame_submitted();
+                p.espera = false;
+            }
+            c.pintar();
+        }
+        DrmEvent::Error(e) => eprintln!("pantalla: {e}"),
+    })?;
+    let mut li = Libinput::new_with_udev(LibinputSessionInterface::from(sesion.clone()));
+    let _ = li.udev_assign_seat(&sesion.seat());
+    let lib = li.clone();
+    c.bucle.insert_source(LibinputInputBackend::new(li), |e, (), c| c.entrada(e))?;
+    c.bucle.insert_source(avisos, move |e, (), c| {
+        let mut lib = lib.clone();
+        match e {
+            Sesion::PauseSession => {
+                lib.suspend();
+                if let Pantalla::Panel(p) = &mut c.pantalla { p.drm.pause() }
+            }
+            Sesion::ActivateSession => {
+                let _ = lib.resume();
+                if let Pantalla::Panel(p) = &mut c.pantalla {
+                    let _ = p.drm.activate(true);
+                    let _ = p.tubo.reset_state();
+                    p.espera = false;
+                }
+                c.sucia = true;
+            }
+        }
+    })?;
+    c.pantalla = Pantalla::Panel(Box::new(Panel { r, tubo, drm, espera: false, _sesion: sesion }));
+    // Reloj de respaldo: hay cuadros sin cambios que no producen señal de la pantalla.
+    c.bucle.insert_source(Timer::immediate(), |_, (), c| {
+        c.pintar();
+        TimeoutAction::ToDuration(Duration::from_millis(16))
+    })?;
+    Ok(())
+}
+impl Comp {
+    pub fn pintar(&mut self) {
+        if !self.sucia && self.copias.is_empty() {
+            return;
+        }
+        let mut p = std::mem::replace(&mut self.pantalla, Pantalla::Ninguna);
+        let mut esperando = false;
+        match &mut p {
+            Pantalla::Virtual(r) => {
+                if self.encendida && !self.copias.is_empty() {
+                    let v = self.retrato::<_, Image<'static, 'static>>(r.as_mut());
+                    self.entregar(v);
+                }
+            }
+            Pantalla::Panel(p) => {
+                if self.encendida && !self.copias.is_empty() {
+                    let v = self.retrato::<_, GlesRenderbuffer>(&mut p.r);
+                    self.entregar(v);
+                }
+                esperando = p.espera;
+                if self.sucia && self.encendida && !p.espera {
+                    let l = self.elementos(&mut p.r);
+                    match p.tubo.render_frame(&mut p.r, &l, FONDO, FrameFlags::DEFAULT) {
+                        Ok(f) if !f.is_empty => match p.tubo.queue_frame(()) {
+                            Ok(()) => p.espera = true,
+                            Err(e) => eprintln!("pantalla: {e}"),
+                        },
+                        Ok(_) => (),
+                        Err(e) => eprintln!("dibujo: {e}"),
+                    }
+                }
+            }
+            Pantalla::Ninguna => (),
+        }
+        self.pantalla = p;
+        // Si la pantalla sigue con la imagen anterior, se reintenta en cuanto termine.
+        if esperando {
+            return;
+        }
+        self.sucia = false;
+        if !self.encendida {
+            // Apagada no se dibuja, y quien pidió una copia se entera.
+            self.entregar(None);
+        } else {
+            self.marcar();
+        }
+    }
+    pub fn encender(&mut self, si: bool) {
+        if self.encendida == si {
+            return;
+        }
+        self.encendida = si;
+        if let Pantalla::Panel(p) = &mut self.pantalla {
+            if si {
+                let _ = p.tubo.reset_state();
+            } else if let Err(e) = p.tubo.clear() {
+                eprintln!("apagar: {e}");
+            }
+            p.espera = false;
+        }
+        self.sucia = true;
+        self.avisar_energia();
+    }
+    pub fn girar(&mut self, t: Transform) {
+        if let Some(o) = &self.salida {
+            o.change_current_state(None, Some(t), None, None);
+            smithay::desktop::layer_map_for_output(o).arrange();
+        }
+        self.acomodar();
+        self.avisar_salida();
+    }
+}
