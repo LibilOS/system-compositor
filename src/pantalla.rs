@@ -118,7 +118,8 @@ fn panel(c: &mut Comp, conf: &Conf) -> Result<(), Error> {
 }
 impl Comp {
     pub fn pintar(&mut self) {
-        if !self.sucia && self.copias.is_empty() {
+        // Una copia «con cambios» espera sin gastar: solo se dibuja si algo cambió o si alguien la quiere ya.
+        if !self.sucia && !self.copia_urgente() {
             return;
         }
         let mut p = std::mem::replace(&mut self.pantalla, Pantalla::Ninguna);

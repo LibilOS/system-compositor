@@ -152,6 +152,9 @@ impl Dispatch<Cuadro, Rectangle<i32, Physical>> for Comp {
     }
 }
 impl Comp {
+    pub fn copia_urgente(&self) -> bool {
+        self.copias.iter().any(|c| !c.dano)
+    }
     pub fn entregar(&mut self, v: Option<(Size<i32, Physical>, Vec<u8>)>) {
         let t = self.inicio.elapsed();
         for x in std::mem::take(&mut self.copias) {
