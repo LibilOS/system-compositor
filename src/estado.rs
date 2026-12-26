@@ -1,7 +1,7 @@
 //! Lo que sabe el compositor, y qué hace con cada ventana y cada capa.
 use crate::{pantalla::Pantalla, protocolos::{Copia, Salidas, Tareas}};
 use smithay::{
-    delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_input_method_manager, delegate_layer_shell, delegate_output, delegate_primary_selection, delegate_seat, delegate_shm, delegate_text_input_manager, delegate_viewporter, delegate_virtual_keyboard_manager, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_input_method_manager, delegate_kde_decoration, delegate_layer_shell, delegate_output, delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter, delegate_virtual_keyboard_manager, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
     backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
     desktop::{find_popup_root_surface, layer_map_for_output, LayerSurface, PopupKind, PopupManager, Window, WindowSurfaceType},
     input::{keyboard::XkbConfig, pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
@@ -13,7 +13,7 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier}, fractional_scale::{with_fractional_scale, FractionalScaleHandler, FractionalScaleManagerState},
         input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface as ImePopup}, output::{OutputHandler, OutputManagerState},
         selection::{data_device::{set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler}, primary_selection::{set_primary_focus, PrimarySelectionHandler, PrimarySelectionState}, wlr_data_control::{DataControlHandler, DataControlState}, SelectionHandler},
-        shell::{wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as CapaWl, LayerSurfaceData, WlrLayerShellHandler, WlrLayerShellState}, xdg::{decoration::{XdgDecorationHandler, XdgDecorationState}, PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData}},
+        shell::{kde::decoration::{KdeDecorationHandler, KdeDecorationState}, wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as CapaWl, LayerSurfaceData, WlrLayerShellHandler, WlrLayerShellState}, xdg::{decoration::{XdgDecorationHandler, XdgDecorationState}, PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData}},
         shm::{ShmHandler, ShmState}, tablet_manager::TabletSeatHandler, text_input::TextInputManagerState, viewporter::ViewporterState, virtual_keyboard::VirtualKeyboardManagerState, xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
     },
 };
@@ -55,6 +55,7 @@ pub struct Comp {
     primaria: PrimarySelectionState,
     control: DataControlState,
     activacion: XdgActivationState,
+    marcos: KdeDecorationState,
     _otros: (OutputManagerState, XdgDecorationState, FractionalScaleManagerState, ViewporterState, TextInputManagerState, InputMethodManagerState, VirtualKeyboardManagerState, CursorShapeManagerState),
 }
 impl Comp {
@@ -69,7 +70,7 @@ impl Comp {
         crate::protocolos::anunciar(&dh);
         Ok(Self {
             comp: CompositorState::new::<Self>(&dh), xdg: XdgShellState::new::<Self>(&dh), capas: WlrLayerShellState::new::<Self>(&dh), shm: ShmState::new::<Self>(&dh, vec![]), dmabuf: DmabufState::new(),
-            datos: DataDeviceState::new::<Self>(&dh), control: DataControlState::new::<Self, _>(&dh, Some(&primaria), |_| true), primaria, activacion: XdgActivationState::new::<Self>(&dh),
+            datos: DataDeviceState::new::<Self>(&dh), control: DataControlState::new::<Self, _>(&dh, Some(&primaria), |_| true), primaria, activacion: XdgActivationState::new::<Self>(&dh), marcos: KdeDecorationState::new::<Self>(&dh, smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode::Server),
             _otros: (OutputManagerState::new_with_xdg_output::<Self>(&dh), XdgDecorationState::new::<Self>(&dh), FractionalScaleManagerState::new::<Self>(&dh), ViewporterState::new::<Self>(&dh), TextInputManagerState::new::<Self>(&dh), InputMethodManagerState::new::<Self, _>(&dh, |_| true), VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true), CursorShapeManagerState::new::<Self>(&dh)),
             dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, sucia: true, tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(),
         })
@@ -347,10 +348,16 @@ impl XdgDecorationHandler for Comp {
         t.with_pending_state(|s| s.decoration_mode = Some(Marco::ServerSide));
     }
     fn request_mode(&mut self, t: ToplevelSurface, _: Marco) {
-        self.new_decoration(t);
+        XdgDecorationHandler::new_decoration(self, t);
     }
     fn unset_mode(&mut self, t: ToplevelSurface) {
-        self.new_decoration(t);
+        XdgDecorationHandler::new_decoration(self, t);
+    }
+}
+// GTK pregunta por los marcos con el protocolo de KDE.
+impl KdeDecorationHandler for Comp {
+    fn kde_decoration_state(&self) -> &KdeDecorationState {
+        &self.marcos
     }
 }
 impl WlrLayerShellHandler for Comp {
@@ -460,7 +467,6 @@ delegate_data_control!(Comp);
 delegate_output!(Comp);
 delegate_fractional_scale!(Comp);
 delegate_viewporter!(Comp);
-delegate_text_input_manager!(Comp);
 delegate_input_method_manager!(Comp);
 delegate_virtual_keyboard_manager!(Comp);
 delegate_cursor_shape!(Comp);
@@ -468,3 +474,4 @@ delegate_xdg_activation!(Comp);
 delegate_xdg_decoration!(Comp);
 delegate_xdg_shell!(Comp);
 delegate_layer_shell!(Comp);
+delegate_kde_decoration!(Comp);

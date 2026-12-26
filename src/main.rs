@@ -1,6 +1,7 @@
 //! Compositor de LibilOS. Una app a la vez ocupa la pantalla; la Shell se dibuja encima con capas.
 //! Uso: libilos-compositor [-C config.ini] -E ORDEN
 mod dibujo;
+mod campos;
 mod entrada;
 mod estado;
 mod pantalla;
