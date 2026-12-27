@@ -22,7 +22,11 @@ use std::sync::Mutex;
 pub struct Tareas { listas: Vec<Lista>, mangos: Vec<(u32, Mango, (String, String, Vec<u8>))> }
 #[derive(Default)]
 pub struct Salidas { serie: u32, mans: Vec<ManSal>, cabezas: Vec<(Cabeza, ModoSal)>, energia: Vec<Energia> }
-pub struct Copia { c: Cuadro, b: WlBuffer, zona: Rectangle<i32, Physical>, dano: bool }
+pub struct Copia { c: Cuadro, b: WlBuffer, zona: Rectangle<i32, Physical>, dano: bool, de: De }
+/// Qué se copia. Quien entra por la puerta del escritorio copia el escritorio si lo hay; si no, el teléfono,
+/// pero sin el bloqueo, el PIN ni las llamadas.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum De { Telefono, Transmitido, Escritorio }
 
 pub fn anunciar(d: &DisplayHandle) {
     d.create_global::<Comp, Lista, ()>(3, ());
@@ -57,7 +61,11 @@ impl Dispatch<Lista, ()> for Comp {
 impl Dispatch<Mango, u32> for Comp {
     fn request(c: &mut Self, _: &Client, _: &Mango, q: fh::Request, id: &u32, _: &DisplayHandle, _: &mut DataInit<'_, Self>) {
         match q {
-            fh::Request::Activate { .. } | fh::Request::UnsetMinimized => c.activar(Some(*id)),
+            // Lo pide la Shell del teléfono: si estaba en el escritorio, viene.
+            fh::Request::Activate { .. } | fh::Request::UnsetMinimized => {
+                c.llevar(*id);
+                c.activar(Some(*id));
+            }
             fh::Request::SetMinimized => if c.activa == Some(*id) { c.activar(None) },
             fh::Request::Close => if let Some(t) = c.tareas.iter().find(|t| t.id == *id).and_then(|t| t.v.toplevel()) { t.send_close() },
             _ => (),
@@ -119,20 +127,23 @@ impl Comp {
 
 // Copias de pantalla ---------------------------------------------------------------------------
 impl Dispatch<ManCopia, ()> for Comp {
-    fn request(c: &mut Self, _: &Client, _: &ManCopia, q: sm::Request, _: &(), _: &DisplayHandle, i: &mut DataInit<'_, Self>) {
-        let t = c.salida.as_ref().and_then(Output::current_mode).map_or_else(Default::default, |m| m.size);
+    fn request(c: &mut Self, cl: &Client, _: &ManCopia, q: sm::Request, _: &(), _: &DisplayHandle, i: &mut DataInit<'_, Self>) {
+        let fuera = cl.get_data::<crate::estado::Cliente>().is_some_and(|x| x.fuera);
+        let de = if !fuera { De::Telefono } else if c.escritorio.is_some() { De::Escritorio } else { De::Transmitido };
+        let o = if de == De::Escritorio { c.escritorio.as_ref().map(|e| &e.o) } else { c.salida.as_ref() };
+        let t = o.and_then(Output::current_mode).map_or_else(Default::default, |m| m.size);
         let (f, z) = match q {
             sm::Request::CaptureOutput { frame, .. } => (frame, Rectangle::from_size(t)),
             sm::Request::CaptureOutputRegion { frame, x, y, width, height, .. } => {
-                let Some(o) = &c.salida else { return };
+                let Some(o) = o else { return };
                 let r = Rectangle::<i32, smithay::utils::Logical>::new((x, y).into(), (width.max(1), height.max(1)).into()).to_f64().to_physical(o.current_scale().fractional_scale()).to_i32_round();
                 let g = o.current_transform();
                 (frame, g.invert().transform_rect_in(r, &g.transform_size(t)).intersection(Rectangle::from_size(t)).unwrap_or_default())
             }
             _ => return,
         };
-        let f = i.init(f, z);
-        if z.size.w < 1 || z.size.h < 1 || !c.encendida {
+        let f = i.init(f, (z, de));
+        if z.size.w < 1 || z.size.h < 1 || !c.encendida && de != De::Escritorio {
             f.failed();
             return;
         }
@@ -146,17 +157,31 @@ impl Dispatch<ManCopia, ()> for Comp {
         }
     }
 }
-impl Dispatch<Cuadro, Rectangle<i32, Physical>> for Comp {
-    fn request(c: &mut Self, _: &Client, f: &Cuadro, q: sf::Request, z: &Rectangle<i32, Physical>, _: &DisplayHandle, _: &mut DataInit<'_, Self>) {
+impl Dispatch<Cuadro, (Rectangle<i32, Physical>, De)> for Comp {
+    fn request(c: &mut Self, _: &Client, f: &Cuadro, q: sf::Request, (z, de): &(Rectangle<i32, Physical>, De), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {
         let (b, dano) = match q {
             sf::Request::Copy { buffer } => (buffer, false),
             sf::Request::CopyWithDamage { buffer } => (buffer, true),
             _ => return,
         };
-        c.copias.push(Copia { c: f.clone(), b, zona: *z, dano });
+        c.copias.push(Copia { c: f.clone(), b, zona: *z, dano, de: *de });
     }
 }
 impl Comp {
+    /// Al cambiar de modo, quien esperaba la otra pantalla debe volver a pedir.
+    pub fn descartar(&mut self, de: De) {
+        self.copias.retain(|x| {
+            if x.de == de { x.c.failed() }
+            x.de != de
+        });
+    }
+    fn cambio(&self, de: De) -> bool {
+        if de == De::Escritorio { self.sucia_e } else { self.sucia }
+    }
+    /// ¿Hay que dibujar alguna copia de estas ahora?
+    pub fn toca(&self, de: De) -> bool {
+        self.copias.iter().any(|x| x.de == de && (!x.dano || self.cambio(de)))
+    }
     pub fn copia_urgente(&self) -> bool {
         self.copias.iter().any(|c| !c.dano)
     }
@@ -171,12 +196,16 @@ impl Comp {
             if !x.c.is_alive() {
                 continue;
             }
-            if x.dano && !self.sucia {
+            if !self.encendida && x.de != De::Escritorio {
+                self.copias.push(x);
+                continue;
+            }
+            if x.dano && !self.cambio(x.de) {
                 self.copias.push(x);
                 continue;
             }
             let s = d.size();
-            if (s.w, s.h) != (x.zona.size.w, x.zona.size.h) || self.retrato_en(r, &mut d).is_none() {
+            if (s.w, s.h) != (x.zona.size.w, x.zona.size.h) || self.retrato_en(r, &mut d, x.de).is_none() {
                 x.c.failed();
                 continue;
             }
@@ -187,14 +216,14 @@ impl Comp {
             x.c.ready(0, t.as_secs() as u32, t.subsec_nanos());
         }
     }
-    pub fn entregar(&mut self, v: Option<(Size<i32, Physical>, Vec<u8>)>) {
+    pub fn entregar(&mut self, de: De, v: Option<(Size<i32, Physical>, Vec<u8>)>) {
         let t = self.inicio.elapsed();
         for x in std::mem::take(&mut self.copias) {
             if !x.c.is_alive() {
                 continue;
             }
             // Quien pide «con cambios» espera a que los haya.
-            if x.dano && !self.sucia {
+            if x.de != de || x.dano && !self.cambio(de) {
                 self.copias.push(x);
                 continue;
             }

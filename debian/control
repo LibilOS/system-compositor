@@ -2,7 +2,7 @@ Source: libilos-compositor
 Section: x11
 Priority: optional
 Maintainer: LibilOS <libilos@localhost>
-Build-Depends: debhelper-compat (= 13), cargo, pkgconf, libseat-dev, libinput-dev, libudev-dev, libgbm-dev, libegl-dev, libxkbcommon-dev, libpixman-1-dev
+Build-Depends: debhelper-compat (= 13), cargo, pkgconf, libseat-dev, libinput-dev, libudev-dev, libgbm-dev, libegl-dev, libxkbcommon-dev, libpixman-1-dev, libfreetype-dev
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
 

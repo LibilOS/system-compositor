@@ -3,7 +3,9 @@
 mod dibujo;
 mod campos;
 mod entrada;
+mod escritorio;
 mod estado;
+mod letra;
 mod pantalla;
 mod protocolos;
 mod virtual_;
@@ -44,6 +46,10 @@ fn main() -> Result<(), Error> {
         Ok(PostAction::Continue)
     })?;
     pantalla::iniciar(&mut c, &conf, std::env::var("WLR_BACKENDS").is_ok_and(|v| v == "headless"))?;
+    // Sin él no hay modo escritorio, pero el teléfono funciona igual.
+    if let Err(e) = escritorio::abrir_canal(&mut c) {
+        eprintln!("escritorio: {e}");
+    }
     std::env::set_var("WAYLAND_DISPLAY", &nombre);
     println!("{}", nombre.to_string_lossy());
     let mut hijo = tras("-E").map(|o| Command::new("/bin/sh").args(["-c", o]).spawn()).transpose()?;

@@ -1,11 +1,11 @@
 //! Dónde se pinta: el panel del teléfono (DRM y GPU) o una pantalla virtual en memoria.
-use crate::{dibujo::FONDO, estado::Comp, Error};
+use crate::{dibujo::FONDO, estado::Comp, protocolos::De, Error};
 use smithay::{
     backend::{
         allocator::{dmabuf::Dmabuf, gbm::{GbmAllocator, GbmBufferFlags, GbmDevice}, Fourcc},
         drm::{compositor::{DrmCompositor, FrameFlags}, exporter::gbm::GbmFramebufferExporter, DrmDevice, DrmDeviceFd, DrmEvent},
         egl::{EGLContext, EGLDisplay}, libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{gles::{GlesRenderbuffer, GlesRenderer}, pixman::PixmanRenderer, ImportDma},
+        renderer::{gles::{GlesRenderbuffer, GlesRenderer}, pixman::PixmanRenderer, Bind, ExportMem, ImportAll, ImportDma, ImportMem, Offscreen, Renderer, Texture},
         session::{libseat::LibSeatSession, Event as Sesion, Session},
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -148,35 +148,26 @@ fn avisar_listo() {
 impl Comp {
     pub fn pintar(&mut self) {
         // Una copia «con cambios» espera sin gastar: solo se dibuja si algo cambió o si alguien la quiere ya.
-        if !self.sucia && !self.copia_urgente() {
+        if self.escritorio.is_some() {
+            // Nadie copia: las apps siguen, pero despacio.
+            if self.escritorio.as_ref().is_some_and(|e| e.cuadro.elapsed() > Duration::from_millis(200)) { self.marcar_e() }
+            if self.toca(De::Escritorio) { self.preparar_barras() }
+        }
+        if !self.sucia && !self.copia_urgente() && !self.toca(De::Escritorio) {
             return;
         }
+        let sale = self.toca(De::Escritorio);
         let mut p = std::mem::replace(&mut self.pantalla, Pantalla::Ninguna);
         let mut esperando = false;
         match &mut p {
-            Pantalla::Virtual(r) => {
-                if self.encendida && !self.copias.is_empty() {
-                    let v = self.retrato::<_, Image<'static, 'static>>(r.as_mut());
-                    self.entregar(v);
-                }
-            }
+            Pantalla::Virtual(r) => self.repartir::<_, Image<'static, 'static>>(r.as_mut()),
             Pantalla::Memoria(r) => {
-                if self.encendida && !self.copias.is_empty() {
-                    self.entregar_gpu(r);
-                }
-                if self.encendida && !self.copias.is_empty() {
-                    let v = self.retrato::<_, GlesRenderbuffer>(r.as_mut());
-                    self.entregar(v);
-                }
+                self.entregar_gpu(r);
+                self.repartir::<_, GlesRenderbuffer>(r.as_mut());
             }
             Pantalla::Panel(p) => {
-                if self.encendida && !self.copias.is_empty() {
-                    self.entregar_gpu(&mut p.r);
-                }
-                if self.encendida && !self.copias.is_empty() {
-                    let v = self.retrato::<_, GlesRenderbuffer>(&mut p.r);
-                    self.entregar(v);
-                }
+                self.entregar_gpu(&mut p.r);
+                self.repartir::<_, GlesRenderbuffer>(&mut p.r);
                 if p.espera.is_some_and(|t| t.elapsed() > PERDIDO) {
                     eprintln!("pantalla: un cuadro sin confirmar; se vuelve a dibujar");
                     let _ = p.tubo.frame_submitted();
@@ -204,6 +195,10 @@ impl Comp {
             Pantalla::Ninguna => (),
         }
         self.pantalla = p;
+        if sale {
+            self.sucia_e = false;
+            self.marcar_e();
+        }
         // Si la pantalla sigue con la imagen anterior, se reintenta en cuanto termine.
         if esperando {
             return;
@@ -211,9 +206,20 @@ impl Comp {
         self.sucia = false;
         if !self.encendida {
             // Apagada no se dibuja, y quien pidió una copia se entera.
-            self.entregar(None);
+            self.entregar(De::Telefono, None);
+            self.entregar(De::Transmitido, None);
         } else {
             self.marcar();
+        }
+    }
+    /// Las copias que van a memoria normal.
+    fn repartir<R, B>(&mut self, r: &mut R)
+    where R: Renderer + ImportAll + ImportMem + Offscreen<B> + Bind<B> + ExportMem, R::TextureId: Clone + Texture + Send + 'static {
+        for de in [De::Telefono, De::Transmitido, De::Escritorio] {
+            if self.toca(de) && (self.encendida || de == De::Escritorio) {
+                let v = self.retrato::<R, B>(r, de);
+                self.entregar(de, v);
+            }
         }
     }
     pub fn encender(&mut self, si: bool) {

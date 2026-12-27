@@ -22,7 +22,7 @@ impl Dispatch<ZwlrVirtualPointerV1, ()> for Comp {
                 c.apuntar(p, time);
             }
             vp::Request::MotionAbsolute { time, x, y, x_extent, y_extent } if x_extent > 0 && y_extent > 0 => {
-                let z = c.todo().size.to_f64();
+                let z = c.zona_puntero().size.to_f64();
                 c.apuntar((f64::from(x) / f64::from(x_extent) * z.w, f64::from(y) / f64::from(y_extent) * z.h).into(), time);
             }
             vp::Request::Button { time, button, state } => c.boton(button, if matches!(state, WEnum::Value(wl_pointer::ButtonState::Pressed)) { ButtonState::Pressed } else { ButtonState::Released }, time),
