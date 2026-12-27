@@ -1,6 +1,7 @@
 //! Protocolos que usa la Shell y Smithay no trae: lista de ventanas, copia de pantalla, energía y giro.
 use crate::estado::{Comp, Tarea};
 use smithay::{
+    backend::{allocator::Buffer as _, renderer::gles::GlesRenderer},
     output::Output,
     reexports::{
         wayland_protocols_wlr::{
@@ -13,7 +14,7 @@ use smithay::{
         wayland_server::{protocol::{wl_buffer::WlBuffer, wl_output::Transform as WT, wl_shm}, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum},
     },
     utils::{Physical, Rectangle, Size, Transform},
-    wayland::shm::with_buffer_contents_mut,
+    wayland::{dmabuf::get_dmabuf, shm::with_buffer_contents_mut},
 };
 use std::sync::Mutex;
 
@@ -137,6 +138,10 @@ impl Dispatch<ManCopia, ()> for Comp {
         }
         f.buffer(wl_shm::Format::Xrgb8888, z.size.w as u32, z.size.h as u32, z.size.w as u32 * 4);
         if f.version() >= 3 {
+            // Con GPU, la copia puede quedarse en su memoria: así la lee Transmitir sin pasar por el procesador.
+            if c.pantalla.con_gpu() && z.size == t {
+                f.linux_dmabuf(smithay::backend::allocator::Fourcc::Xrgb8888 as u32, z.size.w as u32, z.size.h as u32);
+            }
             f.buffer_done();
         }
     }
@@ -154,6 +159,33 @@ impl Dispatch<Cuadro, Rectangle<i32, Physical>> for Comp {
 impl Comp {
     pub fn copia_urgente(&self) -> bool {
         self.copias.iter().any(|c| !c.dano)
+    }
+    /// Las copias que van a memoria de la GPU se dibujan directamente en ella.
+    pub fn entregar_gpu(&mut self, r: &mut GlesRenderer) {
+        let t = self.inicio.elapsed();
+        for x in std::mem::take(&mut self.copias) {
+            let Ok(mut d) = get_dmabuf(&x.b).cloned() else {
+                self.copias.push(x);
+                continue;
+            };
+            if !x.c.is_alive() {
+                continue;
+            }
+            if x.dano && !self.sucia {
+                self.copias.push(x);
+                continue;
+            }
+            let s = d.size();
+            if (s.w, s.h) != (x.zona.size.w, x.zona.size.h) || self.retrato_en(r, &mut d).is_none() {
+                x.c.failed();
+                continue;
+            }
+            x.c.flags(sf::Flags::empty());
+            if x.dano {
+                x.c.damage(0, 0, x.zona.size.w as u32, x.zona.size.h as u32);
+            }
+            x.c.ready(0, t.as_secs() as u32, t.subsec_nanos());
+        }
     }
     pub fn entregar(&mut self, v: Option<(Size<i32, Physical>, Vec<u8>)>) {
         let t = self.inicio.elapsed();

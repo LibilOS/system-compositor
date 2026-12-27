@@ -1,7 +1,7 @@
 //! Qué se dibuja y en qué orden. Sirve igual para la pantalla y para las capturas.
 use crate::estado::Comp;
 use smithay::{
-    backend::{allocator::Fourcc, renderer::{damage::OutputDamageTracker, element::{surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement}, Kind}, Bind, ExportMem, ImportAll, Offscreen, Renderer, Texture}},
+    backend::{allocator::{dmabuf::Dmabuf, Fourcc}, renderer::{gles::GlesRenderer, damage::OutputDamageTracker, element::{surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement}, Kind}, Bind, ExportMem, ImportAll, Offscreen, Renderer, Texture}},
     desktop::{layer_map_for_output, PopupManager},
     utils::{Logical, Physical, Point, Rectangle, Size},
     wayland::shell::wlr_layer::Layer,
@@ -55,6 +55,14 @@ impl Comp {
         let m = r.copy_framebuffer(&f, Rectangle::from_size(zona), Fourcc::Xrgb8888).ok()?;
         let v = r.map_texture(&m).ok()?.to_vec();
         Some((t, v))
+    }
+    /// Lo mismo, dibujado por la GPU en la memoria que trae quien lo pide.
+    pub fn retrato_en(&self, r: &mut GlesRenderer, d: &mut Dmabuf) -> Option<()> {
+        let o = self.salida.as_ref()?;
+        let l = self.elementos(r);
+        let mut f = r.bind(d).ok()?;
+        OutputDamageTracker::new(o.current_mode()?.size, o.current_scale().fractional_scale(), o.current_transform()).render_output(r, &mut f, 0, &l, FONDO).ok()?;
+        Some(())
     }
     /// Avisa a las apps visibles que pueden preparar la siguiente imagen. Las ocultas descansan.
     pub fn marcar(&self) {

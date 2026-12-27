@@ -18,12 +18,16 @@ use std::{collections::HashMap, time::{Duration, Instant}};
 const PERDIDO: Duration = Duration::from_secs(1);
 type Tubo = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
 pub struct Panel { pub r: GlesRenderer, tubo: Tubo, drm: DrmDevice, espera: Option<Instant>, _sesion: LibSeatSession }
-pub enum Pantalla { Ninguna, Virtual(Box<PixmanRenderer>), Panel(Box<Panel>) }
+pub enum Pantalla { Ninguna, Virtual(Box<PixmanRenderer>), Memoria(Box<GlesRenderer>), Panel(Box<Panel>) }
 impl Pantalla {
+    pub fn con_gpu(&self) -> bool {
+        matches!(self, Self::Panel(_) | Self::Memoria(_))
+    }
     pub fn acepta(&mut self, b: &Dmabuf) -> bool {
         match self {
             Self::Panel(p) => p.r.import_dmabuf(b, None).is_ok(),
             Self::Virtual(r) => r.import_dmabuf(b, None).is_ok(),
+            Self::Memoria(r) => r.import_dmabuf(b, None).is_ok(),
             Self::Ninguna => false,
         }
     }
@@ -51,12 +55,23 @@ pub fn iniciar(c: &mut Comp, conf: &Conf, virtual_: bool) -> Result<(), Error> {
     }
     let m: Size<i32, Physical> = conf.get("output:HEADLESS-1").and_then(|m| m.get("mode")).and_then(|x| x.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?).into())).unwrap_or_else(|| (1080, 2400).into());
     salida(c, "HEADLESS-1", Mode { size: m, refresh: 60_000 }, (0, 0), conf);
-    c.pantalla = Pantalla::Virtual(Box::new(PixmanRenderer::new()?));
+    c.pantalla = if std::env::var_os("LIBILOS_GPU").is_some() { Pantalla::Memoria(Box::new(sin_panel(c)?)) } else { Pantalla::Virtual(Box::new(PixmanRenderer::new()?)) };
     c.bucle.insert_source(Timer::immediate(), |_, (), c| {
         c.pintar();
         TimeoutAction::ToDuration(Duration::from_millis(16))
     })?;
     Ok(())
+}
+/// Para ensayar en el teléfono sin tocar su pantalla: la GPU de verdad, sin panel.
+fn sin_panel(c: &mut Comp) -> Result<GlesRenderer, Error> {
+    let f = std::fs::File::options().read(true).write(true).open("/dev/dri/renderD128")?;
+    let nodo = smithay::reexports::rustix::fs::fstat(&f)?.st_rdev;
+    let gbm = GbmDevice::new(DeviceFd::from(std::os::fd::OwnedFd::from(f)))?;
+    // SAFETY: el dispositivo GBM vive mientras viva el dibujante.
+    let r = unsafe { GlesRenderer::new(EGLContext::new(&EGLDisplay::new(gbm)?)?)? };
+    let origen = smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(nodo as _, r.dmabuf_formats()).build()?;
+    c.dmabuf.create_global_with_default_feedback::<Comp>(&c.dh, &origen);
+    Ok(r)
 }
 fn panel(c: &mut Comp, conf: &Conf) -> Result<(), Error> {
     let (mut sesion, avisos) = LibSeatSession::new()?;
@@ -145,7 +160,19 @@ impl Comp {
                     self.entregar(v);
                 }
             }
+            Pantalla::Memoria(r) => {
+                if self.encendida && !self.copias.is_empty() {
+                    self.entregar_gpu(r);
+                }
+                if self.encendida && !self.copias.is_empty() {
+                    let v = self.retrato::<_, GlesRenderbuffer>(r.as_mut());
+                    self.entregar(v);
+                }
+            }
             Pantalla::Panel(p) => {
+                if self.encendida && !self.copias.is_empty() {
+                    self.entregar_gpu(&mut p.r);
+                }
                 if self.encendida && !self.copias.is_empty() {
                     let v = self.retrato::<_, GlesRenderbuffer>(&mut p.r);
                     self.entregar(v);
