@@ -54,17 +54,17 @@ impl Comp {
         }
         l
     }
-    pub fn elementos<R: Renderer + ImportAll>(&self, r: &mut R) -> Vec<WaylandSurfaceRenderElement<R>> where R::TextureId: Clone + Texture + 'static {
+    pub fn elementos<R: Renderer + ImportAll + ImportMem>(&self, r: &mut R) -> Vec<Trozo<R>> where R::TextureId: Clone + Texture + Send + 'static {
         let Some(o) = &self.salida else { return vec![] };
         let e = o.current_scale().fractional_scale();
-        let mut l = vec![];
+        let mut l: Vec<Trozo<R>> = self.encendido.as_ref().map_or_else(Vec::new, |x| x.trozos(r, e));
         let mut pon = |s: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface, p: Point<i32, Logical>| {
             // Primero sus menús, que van encima.
             for (g, q) in PopupManager::popups_for_surface(s) {
                 let d = (p + q - g.geometry().loc).to_f64().to_physical(e).to_i32_round::<i32>();
-                l.extend(render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(r, g.wl_surface(), d, e, 1.0, Kind::Unspecified));
+                l.extend(render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(r, g.wl_surface(), d, e, 1.0, Kind::Unspecified).into_iter().map(Trozo::App));
             }
-            l.extend(render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(r, s, p.to_f64().to_physical(e).to_i32_round::<i32>(), e, 1.0, Kind::Unspecified));
+            l.extend(render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(r, s, p.to_f64().to_physical(e).to_i32_round::<i32>(), e, 1.0, Kind::Unspecified).into_iter().map(Trozo::App));
         };
         let m = self.capas_ahora();
         let llena = self.tarea().is_some_and(|t| t.llena);

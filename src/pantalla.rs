@@ -48,6 +48,7 @@ fn salida(c: &mut Comp, nombre: &str, modo: Mode, mm: (i32, i32), conf: &Conf) {
     o.change_current_state(Some(modo), Some(d("rotate").map_or(Transform::Normal, |x| a_giro(x))), Some(Scale::Fractional(e)), Some((0, 0).into()));
     o.set_preferred(modo);
     c.salida = Some(o);
+    c.encendido = Some(crate::encendido::Encendido::nuevo(modo.size));
 }
 pub fn iniciar(c: &mut Comp, conf: &Conf, virtual_: bool) -> Result<(), Error> {
     if !virtual_ {
@@ -147,6 +148,7 @@ fn avisar_listo() {
 }
 impl Comp {
     pub fn pintar(&mut self) {
+        self.seguir_encendido();
         // Una copia «con cambios» espera sin gastar: solo se dibuja si algo cambió o si alguien la quiere ya.
         if self.escritorio.is_some() {
             // Nadie copia: las apps siguen, pero despacio.

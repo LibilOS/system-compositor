@@ -1,3 +1,9 @@
+libilos-compositor (0.1.5) trixie; urgency=medium
+
+  * Animación de encendido: la marca de LibilOS desde que hay pantalla hasta que la interfaz está lista, en lugar del texto de la consola.
+
+ -- LibilOS <libilos@localhost>  Sun, 27 Dec 2026 17:40:00 -0600
+
 libilos-compositor (0.1.4) trixie; urgency=medium
 
   * Modo escritorio: una segunda pantalla con ventanas, que solo existe mientras se transmite.

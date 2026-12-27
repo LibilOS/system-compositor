@@ -1,0 +1,17 @@
+[Unit]
+Description=Animación de encendido de LibilOS
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionPathExists=/dev/tty0
+
+[Service]
+ExecStart=/usr/lib/libilos/libilos-arranque
+RuntimeDirectory=libilos-arranque
+RuntimeDirectoryPreserve=yes
+# Es un adorno: nunca se reintenta ni retrasa a nadie.
+Restart=no
+TimeoutStopSec=2
+
+[Install]
+WantedBy=sysinit.target
