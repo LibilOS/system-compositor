@@ -1,3 +1,9 @@
+libilos-compositor (0.1.1) trixie; urgency=medium
+
+  * Un cuadro que el panel no confirma ya no congela la imagen: se vuelve a dibujar.
+
+ -- LibilOS <libilos@localhost>  Sat, 26 Dec 2026 21:30:00 -0600
+
 libilos-compositor (0.1.0) trixie; urgency=medium
 
   * Primera versión: una app a la vez, capas, teclado propio, copias de

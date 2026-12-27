@@ -12,10 +12,12 @@ use smithay::{
     reexports::{calloop::timer::{TimeoutAction, Timer}, drm::control::{connector, Device as _, ModeTypeFlags}, input::Libinput, pixman::Image, rustix::fs::OFlags},
     utils::{DeviceFd, Physical, Size, Transform},
 };
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, time::{Duration, Instant}};
 
+/// Si el panel no confirma un cuadro en este tiempo, se da por perdido: esperar más dejaría la imagen congelada.
+const PERDIDO: Duration = Duration::from_secs(1);
 type Tubo = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
-pub struct Panel { pub r: GlesRenderer, tubo: Tubo, drm: DrmDevice, espera: bool, _sesion: LibSeatSession }
+pub struct Panel { pub r: GlesRenderer, tubo: Tubo, drm: DrmDevice, espera: Option<Instant>, _sesion: LibSeatSession }
 pub enum Pantalla { Ninguna, Virtual(Box<PixmanRenderer>), Panel(Box<Panel>) }
 impl Pantalla {
     pub fn acepta(&mut self, b: &Dmabuf) -> bool {
@@ -80,7 +82,7 @@ fn panel(c: &mut Comp, conf: &Conf) -> Result<(), Error> {
         DrmEvent::VBlank(_) => {
             if let Pantalla::Panel(p) = &mut c.pantalla {
                 let _ = p.tubo.frame_submitted();
-                p.espera = false;
+                p.espera = None;
             }
             c.pintar();
         }
@@ -102,13 +104,13 @@ fn panel(c: &mut Comp, conf: &Conf) -> Result<(), Error> {
                 if let Pantalla::Panel(p) = &mut c.pantalla {
                     let _ = p.drm.activate(true);
                     let _ = p.tubo.reset_state();
-                    p.espera = false;
+                    p.espera = None;
                 }
                 c.sucia = true;
             }
         }
     })?;
-    c.pantalla = Pantalla::Panel(Box::new(Panel { r, tubo, drm, espera: false, _sesion: sesion }));
+    c.pantalla = Pantalla::Panel(Box::new(Panel { r, tubo, drm, espera: None, _sesion: sesion }));
     // Reloj de respaldo: hay cuadros sin cambios que no producen señal de la pantalla.
     c.bucle.insert_source(Timer::immediate(), |_, (), c| {
         c.pintar();
@@ -136,13 +138,24 @@ impl Comp {
                     let v = self.retrato::<_, GlesRenderbuffer>(&mut p.r);
                     self.entregar(v);
                 }
-                esperando = p.espera;
-                if self.sucia && self.encendida && !p.espera {
+                if p.espera.is_some_and(|t| t.elapsed() > PERDIDO) {
+                    eprintln!("pantalla: un cuadro sin confirmar; se vuelve a dibujar");
+                    let _ = p.tubo.frame_submitted();
+                    let _ = p.tubo.reset_state();
+                    p.espera = None;
+                }
+                esperando = p.espera.is_some();
+                if self.sucia && self.encendida && !esperando {
                     let l = self.elementos(&mut p.r);
                     match p.tubo.render_frame(&mut p.r, &l, FONDO, FrameFlags::DEFAULT) {
                         Ok(f) if !f.is_empty => match p.tubo.queue_frame(()) {
-                            Ok(()) => p.espera = true,
-                            Err(e) => eprintln!("pantalla: {e}"),
+                            Ok(()) => p.espera = Some(Instant::now()),
+                            // No se pierde: se intenta otra vez cuando venza la espera.
+                            Err(e) => {
+                                eprintln!("pantalla: {e}");
+                                p.espera = Some(Instant::now());
+                                esperando = true;
+                            }
                         },
                         Ok(_) => (),
                         Err(e) => eprintln!("dibujo: {e}"),
@@ -175,7 +188,7 @@ impl Comp {
             } else if let Err(e) = p.tubo.clear() {
                 eprintln!("apagar: {e}");
             }
-            p.espera = false;
+            p.espera = None;
         }
         self.sucia = true;
         self.avisar_energia();

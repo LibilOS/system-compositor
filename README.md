@@ -13,8 +13,9 @@ Uso: `libilos-compositor [-C config.ini] -E ORDEN`. La configuración usa `[outp
 
 - `COMPOSITOR=propio bash build/image/ensayo.sh system/shell …` repite cualquier recorrido sobre él.
 - `pruebas/panel.sh`: ruta del panel con el módulo `vkms`, `seatd` y un dedo creado con `uinput`.
+- `pruebas/energia.sh`: la Shell sobre esa misma ruta; apaga, enciende y abre el menú con un botón simulado.
 
 ## Estado
 
-Pasa los recorridos de la Shell en pantalla virtual y la prueba de panel simulada. **Aún no se ha encendido en el teléfono**, así
+Pasa los recorridos de la Shell en pantalla virtual y la prueba de panel simulada. **Aún no se ha encendido en el teléfono** (prueba temporal: `build/image/telefono/compositor.sh`), así
 que allí se sigue usando `phoc`. Falta: arrastrar entre apps, varias pantallas y sacar el video directo por hardware.
