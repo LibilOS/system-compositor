@@ -84,6 +84,7 @@ fn panel(c: &mut Comp, conf: &Conf) -> Result<(), Error> {
                 let _ = p.tubo.frame_submitted();
                 p.espera = None;
             }
+            avisar_listo();
             c.pintar();
         }
         DrmEvent::Error(e) => eprintln!("pantalla: {e}"),
@@ -117,6 +118,17 @@ fn panel(c: &mut Comp, conf: &Conf) -> Result<(), Error> {
         TimeoutAction::ToDuration(Duration::from_millis(16))
     })?;
     Ok(())
+}
+/// El panel confirmó un cuadro. La sesión espera este archivo; si no llega, abre el compositor de respaldo.
+fn avisar_listo() {
+    static UNA: std::sync::Once = std::sync::Once::new();
+    UNA.call_once(|| {
+        if let Some(f) = std::env::var_os("LIBILOS_LISTO") {
+            if let Err(e) = std::fs::write(f, "") {
+                eprintln!("listo: {e}");
+            }
+        }
+    });
 }
 impl Comp {
     pub fn pintar(&mut self) {

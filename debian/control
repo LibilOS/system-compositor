@@ -11,4 +11,4 @@ Architecture: arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}, libegl1, libgles2, libgl1-mesa-dri, xkb-data
 Description: Compositor Wayland de LibilOS
  Muestra una app a la vez y la Shell por encima. Escrito en Rust con Smithay.
- Es una alternativa a phoc que por ahora se elige a mano.
+ La sesión de libilos-shell lo abre y conserva phoc como respaldo.

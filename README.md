@@ -17,5 +17,5 @@ Uso: `libilos-compositor [-C config.ini] -E ORDEN`. La configuración usa `[outp
 
 ## Estado
 
-Pasa los recorridos de la Shell en pantalla virtual y la prueba de panel simulada. **Aún no se ha encendido en el teléfono** (prueba temporal: `build/image/telefono/compositor.sh`), así
-que allí se sigue usando `phoc`. Falta: arrastrar entre apps, varias pantallas y sacar el video directo por hardware.
+Pasa los recorridos de la Shell en pantalla virtual y la prueba de panel simulada. Funcionó 10 minutos en el teléfono el 26/12/2026.
+Desde Shell 0.5.7 es el de fábrica, con `phoc` de respaldo. Falta: arrastrar entre apps, varias pantallas y sacar el video directo por hardware.

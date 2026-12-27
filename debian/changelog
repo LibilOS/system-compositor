@@ -1,3 +1,9 @@
+libilos-compositor (0.1.2) trixie; urgency=medium
+
+  * Avisa a la sesión cuando el panel confirma el primer cuadro.
+
+ -- LibilOS <libilos@localhost>  Sat, 26 Dec 2026 23:50:00 -0600
+
 libilos-compositor (0.1.1) trixie; urgency=medium
 
   * Un cuadro que el panel no confirma ya no congela la imagen: se vuelve a dibujar.
