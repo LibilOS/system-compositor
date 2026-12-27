@@ -1,3 +1,9 @@
+libilos-compositor (0.1.6) trixie; urgency=medium
+
+  * Al encender ya no se apaga la pantalla un instante cuando el compositor toma el relevo de la animación.
+
+ -- LibilOS <libilos@localhost>  Sun, 27 Dec 2026 17:55:00 -0600
+
 libilos-compositor (0.1.5) trixie; urgency=medium
 
   * Animación de encendido: la marca de LibilOS desde que hay pantalla hasta que la interfaz está lista, en lugar del texto de la consola.

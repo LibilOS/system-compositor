@@ -78,7 +78,8 @@ fn panel(c: &mut Comp, conf: &Conf) -> Result<(), Error> {
     let (mut sesion, avisos) = LibSeatSession::new()?;
     let ruta = std::env::var("LIBILOS_DRM").ok().map(Into::into).or(smithay::backend::udev::primary_gpu(sesion.seat())?).ok_or("No hay pantalla.")?;
     let fd = DrmDeviceFd::new(DeviceFd::from(sesion.open(&ruta, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)?));
-    let (mut drm, eventos) = DrmDevice::new(fd.clone(), true)?;
+    // Sin apagar lo que ya está encendido: así la animación de arranque sigue sin un parpadeo negro.
+    let (mut drm, eventos) = DrmDevice::new(fd.clone(), std::env::var_os("LIBILOS_DESDE_CERO").is_some())?;
     let gbm = GbmDevice::new(fd.clone())?;
     // SAFETY: el dispositivo GBM vive mientras viva el dibujante.
     let r = unsafe { GlesRenderer::new(EGLContext::new(&EGLDisplay::new(gbm.clone())?)?)? };
