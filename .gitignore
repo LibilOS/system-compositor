@@ -5,3 +5,5 @@ debian/files
 debian/*.substvars
 debian/libilos-*/
 debian/debhelper-build-stamp
+
+.DS_Store
