@@ -1,3 +1,21 @@
+libilos-compositor (0.1.9) trixie; urgency=medium
+
+  * Superpone el teclado sobre ventanas Android sin redimensionar su display (evita que Android recree la Activity y cierre el teclado).
+
+ -- LibilOS <libilos@localhost>  Mon, 28 Dec 2026 19:26:00 -0600
+
+libilos-compositor (0.1.8) trixie; urgency=medium
+
+  * Gesto lateral de retroceso en los bordes para apps activas (envía XF86Back / KEY_BACK).
+
+ -- LibilOS <libilos@localhost>  Mon, 28 Dec 2026 19:20:00 -0600
+
+libilos-compositor (0.1.7) trixie; urgency=medium
+
+  * Protocolo Wayland wp_presentation y envío de tiempos de presentación por cuadro (requerido por Droidloom y apps sincronizadas).
+
+ -- LibilOS <libilos@localhost>  Mon, 28 Dec 2026 19:02:00 -0600
+
 libilos-compositor (0.1.6) trixie; urgency=medium
 
   * Al encender ya no se apaga la pantalla un instante cuando el compositor toma el relevo de la animación.

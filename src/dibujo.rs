@@ -2,9 +2,10 @@
 use crate::{estado::{capas_de, Comp}, protocolos::De};
 use smithay::{
     backend::{allocator::{dmabuf::Dmabuf, Fourcc}, renderer::{gles::GlesRenderer, damage::OutputDamageTracker, element::{memory::MemoryRenderBufferRenderElement, render_elements, surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement}, Kind}, Bind, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture}},
-    desktop::{layer_map_for_output, PopupManager},
-    utils::{Logical, Physical, Point, Rectangle, Size},
-    wayland::shell::wlr_layer::Layer,
+    desktop::{layer_map_for_output, utils::OutputPresentationFeedback, PopupManager},
+    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
+    utils::{Clock, Logical, Monotonic, Physical, Point, Rectangle, Size},
+    wayland::{presentation::Refresh, shell::wlr_layer::Layer},
 };
 pub const FONDO: [f32; 4] = [0.02, 0.05, 0.16, 1.0];
 
@@ -126,22 +127,30 @@ impl Comp {
         let Some(e) = &mut self.escritorio else { return };
         e.cuadro = std::time::Instant::now();
         let o = e.o.clone();
+        let mut fb = OutputPresentationFeedback::new(&o);
         for (x, _) in self.visibles_e() {
             x.v.send_frame(&o, t, None, |_, _| Some(o.clone()));
+            x.v.take_presentation_feedback(&mut fb, |_, _| Some(o.clone()), |_, _| wp_presentation_feedback::Kind::Vsync);
         }
         for x in layer_map_for_output(&o).layers() {
             x.send_frame(&o, t, None, |_, _| Some(o.clone()));
         }
+        let hz = o.current_mode().map_or(60_000, |m| m.refresh.max(1) as u64);
+        fb.presented::<_, Monotonic>(Clock::<Monotonic>::new().now(), Refresh::fixed(std::time::Duration::from_nanos(1_000_000_000_000 / hz)), 0, wp_presentation_feedback::Kind::Vsync);
     }
     /// Avisa a las apps visibles que pueden preparar la siguiente imagen. Las ocultas descansan.
     pub fn marcar(&self) {
         let Some(o) = &self.salida else { return };
         let t = self.inicio.elapsed();
+        let mut fb = OutputPresentationFeedback::new(o);
         for x in self.visibles() {
             x.v.send_frame(o, t, None, |_, _| Some(o.clone()));
+            x.v.take_presentation_feedback(&mut fb, |_, _| Some(o.clone()), |_, _| wp_presentation_feedback::Kind::Vsync);
         }
         for x in layer_map_for_output(o).layers() {
             x.send_frame(o, t, None, |_, _| Some(o.clone()));
         }
+        let hz = o.current_mode().map_or(60_000, |m| m.refresh.max(1) as u64);
+        fb.presented::<_, Monotonic>(Clock::<Monotonic>::new().now(), Refresh::fixed(std::time::Duration::from_nanos(1_000_000_000_000 / hz)), 0, wp_presentation_feedback::Kind::Vsync);
     }
 }

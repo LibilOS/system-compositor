@@ -1,8 +1,8 @@
 //! Dedos, ratón y teclado.
 use crate::estado::Comp;
 use smithay::{
-    backend::input::{AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent},
-    input::{keyboard::FilterResult, pointer::{AxisFrame, ButtonEvent, MotionEvent}, touch::{DownEvent, MotionEvent as Mueve, UpEvent}},
+    backend::input::{AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent},
+    input::{keyboard::{FilterResult, Keycode}, pointer::{AxisFrame, ButtonEvent, MotionEvent}, touch::{DownEvent, MotionEvent as Mueve, UpEvent}},
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 impl Comp {
@@ -25,16 +25,51 @@ impl Comp {
                 self.tocada(p);
                 let f = self.bajo(p);
                 self.recuperar_mando(f.as_ref().map(|x| &x.0));
+                // Gesto lateral desde el borde cuando hay una app activa (SRS-UI-003).
+                let sz = self.todo().size.to_f64();
+                let borde = (p.x <= 18.0 || p.x >= sz.w - 18.0) && p.y >= 60.0 && p.y <= sz.h - 60.0;
+                if borde && !self.cerrado() && self.tarea().is_some() && self.gesto_atras.is_none() {
+                    self.gesto_atras = Some((event.slot(), p, p.x >= sz.w - 18.0, false));
+                }
                 if let Some(t) = self.seat.get_touch() { t.down(self, f, &DownEvent { slot: event.slot(), location: p, serial: n, time: event.time_msec() }) }
             }
             InputEvent::TouchMotion { event } => {
                 let p = self.dedo::<B, _>(&event);
+                if let Some((slot, p0, der, enviado)) = self.gesto_atras {
+                    if slot == event.slot() {
+                        if enviado {
+                            return;
+                        }
+                        let dx = if der { p0.x - p.x } else { p.x - p0.x };
+                        let dy = (p.y - p0.y).abs();
+                        if dx > 40.0 && dx > dy * 1.4 {
+                            self.gesto_atras = Some((slot, p0, der, true));
+                            if let Some(t) = self.seat.get_touch() { t.cancel(self); }
+                            // Evdev KEY_BACK (158) -> XKB 166 (XF86Back) -> Android KEYCODE_BACK.
+                            if let Some(k) = self.seat.get_keyboard() {
+                                let t = event.time_msec();
+                                k.input::<(), _>(self, Keycode::new(158 + 8), KeyState::Pressed, SERIAL_COUNTER.next_serial(), t, |_, _, _| FilterResult::Forward);
+                                k.input::<(), _>(self, Keycode::new(158 + 8), KeyState::Released, SERIAL_COUNTER.next_serial(), t + 1, |_, _, _| FilterResult::Forward);
+                            }
+                            return;
+                        }
+                    }
+                }
                 let f = self.bajo(p);
                 if let Some(t) = self.seat.get_touch() { t.motion(self, f, &Mueve { slot: event.slot(), location: p, time: event.time_msec() }) }
             }
-            InputEvent::TouchUp { event } => if let Some(t) = self.seat.get_touch() { t.up(self, &UpEvent { slot: event.slot(), serial: n, time: event.time_msec() }) },
+            InputEvent::TouchUp { event } => {
+                if self.gesto_atras.is_some_and(|(s, _, _, _)| s == event.slot()) {
+                    let ya = self.gesto_atras.take().is_some_and(|(_, _, _, e)| e);
+                    if ya { return; }
+                }
+                if let Some(t) = self.seat.get_touch() { t.up(self, &UpEvent { slot: event.slot(), serial: n, time: event.time_msec() }) }
+            }
             InputEvent::TouchFrame { .. } => if let Some(t) = self.seat.get_touch() { t.frame(self) },
-            InputEvent::TouchCancel { .. } => if let Some(t) = self.seat.get_touch() { t.cancel(self) },
+            InputEvent::TouchCancel { .. } => {
+                self.gesto_atras = None;
+                if let Some(t) = self.seat.get_touch() { t.cancel(self) }
+            }
             InputEvent::Keyboard { event } => if let Some(k) = self.seat.get_keyboard() { k.input::<(), _>(self, event.key_code(), event.state(), n, event.time_msec(), |_, _, _| FilterResult::Forward); },
             InputEvent::PointerMotion { event } => {
                 let p = self.seat.get_pointer().map_or_else(Point::default, |x| x.current_location()) + event.delta();

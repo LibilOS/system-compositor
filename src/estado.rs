@@ -1,7 +1,7 @@
 //! Lo que sabe el compositor, y qué hace con cada ventana y cada capa.
 use crate::{escritorio::{Canal, Escritorio, Marco}, pantalla::Pantalla, protocolos::{Copia, Salidas, Tareas}};
 use smithay::{
-    delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_input_method_manager, delegate_kde_decoration, delegate_layer_shell, delegate_output, delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter, delegate_virtual_keyboard_manager, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_input_method_manager, delegate_kde_decoration, delegate_layer_shell, delegate_output, delegate_presentation, delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter, delegate_virtual_keyboard_manager, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
     backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
     desktop::{find_popup_root_surface, layer_map_for_output, LayerSurface, PopupKind, PopupManager, Window, WindowSurfaceType},
     input::{keyboard::XkbConfig, pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
@@ -11,7 +11,7 @@ use smithay::{
     wayland::{
         buffer::BufferHandler, compositor::{get_parent, is_sync_subsurface, with_states, CompositorClientState, CompositorHandler, CompositorState}, cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier}, fractional_scale::{with_fractional_scale, FractionalScaleHandler, FractionalScaleManagerState},
-        input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface as ImePopup}, output::{OutputHandler, OutputManagerState},
+        input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface as ImePopup}, output::{OutputHandler, OutputManagerState}, presentation::PresentationState,
         selection::{data_device::{set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler}, primary_selection::{set_primary_focus, PrimarySelectionHandler, PrimarySelectionState}, wlr_data_control::{DataControlHandler, DataControlState}, SelectionHandler},
         shell::{kde::decoration::{KdeDecorationHandler, KdeDecorationState}, wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as CapaWl, LayerSurfaceData, WlrLayerShellHandler, WlrLayerShellState}, xdg::{decoration::{XdgDecorationHandler, XdgDecorationState}, PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData}},
         shm::{ShmHandler, ShmState}, tablet_manager::TabletSeatHandler, text_input::TextInputManagerState, viewporter::ViewporterState, virtual_keyboard::VirtualKeyboardManagerState, xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
@@ -53,6 +53,8 @@ pub struct Comp {
     /// La ventana delante en el escritorio, y si el teclado es suyo o del teléfono.
     pub activa_e: Option<u32>,
     pub mando: bool,
+    /// Gesto lateral desde el borde para retroceder en la app activa: (dedo, inicio, borde derecho, ya enviado).
+    pub gesto_atras: Option<(smithay::backend::input::TouchSlot, Point<f64, Logical>, bool, bool)>,
     /// De la más antigua a la más reciente; la última que no está minimizada es la que se ve.
     pub tareas: Vec<Tarea>,
     pub activa: Option<u32>,
@@ -74,7 +76,7 @@ pub struct Comp {
     control: DataControlState,
     activacion: XdgActivationState,
     marcos: KdeDecorationState,
-    _otros: (OutputManagerState, XdgDecorationState, FractionalScaleManagerState, ViewporterState, TextInputManagerState, InputMethodManagerState, VirtualKeyboardManagerState, CursorShapeManagerState),
+    _otros: (OutputManagerState, XdgDecorationState, FractionalScaleManagerState, ViewporterState, TextInputManagerState, InputMethodManagerState, VirtualKeyboardManagerState, CursorShapeManagerState, PresentationState),
 }
 impl Comp {
     pub fn nuevo(d: &Display<Self>, bucle: LoopHandle<'static, Self>, fin: LoopSignal) -> Result<Self, crate::Error> {
@@ -89,8 +91,8 @@ impl Comp {
         Ok(Self {
             comp: CompositorState::new::<Self>(&dh), xdg: XdgShellState::new::<Self>(&dh), capas: WlrLayerShellState::new::<Self>(&dh), shm: ShmState::new::<Self>(&dh, vec![]), dmabuf: DmabufState::new(),
             datos: DataDeviceState::new::<Self>(&dh), control: DataControlState::new::<Self, _>(&dh, Some(&primaria), |_| true), primaria, activacion: XdgActivationState::new::<Self>(&dh), marcos: KdeDecorationState::new::<Self>(&dh, smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode::Server),
-            _otros: (OutputManagerState::new_with_xdg_output::<Self>(&dh), XdgDecorationState::new::<Self>(&dh), FractionalScaleManagerState::new::<Self>(&dh), ViewporterState::new::<Self>(&dh), TextInputManagerState::new::<Self>(&dh), InputMethodManagerState::new::<Self, _>(&dh, |_| true), VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true), CursorShapeManagerState::new::<Self>(&dh)),
-            dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, encendido: None, sucia: true, sucia_e: false, escritorio: None, canal: Canal::default(), activa_e: None, mando: false, tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(),
+            _otros: (OutputManagerState::new_with_xdg_output::<Self>(&dh), XdgDecorationState::new::<Self>(&dh), FractionalScaleManagerState::new::<Self>(&dh), ViewporterState::new::<Self>(&dh), TextInputManagerState::new::<Self>(&dh), InputMethodManagerState::new::<Self, _>(&dh, |_| true), VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true), CursorShapeManagerState::new::<Self>(&dh), PresentationState::new::<Self>(&dh, libc::CLOCK_MONOTONIC as u32)),
+            dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, encendido: None, sucia: true, sucia_e: false, escritorio: None, canal: Canal::default(), activa_e: None, mando: false, gesto_atras: None, tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(),
         })
     }
     pub fn repasar(&mut self) {
@@ -116,12 +118,34 @@ impl Comp {
     pub fn libre(&self) -> Rectangle<i32, Logical> {
         self.salida.as_ref().map_or_else(Rectangle::default, |o| layer_map_for_output(o).non_exclusive_zone())
     }
+    /// Lo que dejan libre las barras, sin encoger la ventana al abrir el teclado (evita que Android recree la Activity).
+    pub fn libre_sin_teclado(&self) -> Rectangle<i32, Logical> {
+        let mut z = self.libre();
+        let Some(o) = &self.salida else { return z };
+        let tope = self.todo().size.h - z.loc.y;
+        let m = layer_map_for_output(o);
+        for l in m.layers() {
+            if l.namespace() == "libilos-teclado" {
+                let h: i32 = l.cached_state().exclusive_zone.into();
+                if h > 0 {
+                    z.size.h = (z.size.h + h).min(tope);
+                }
+            }
+        }
+        z
+    }
+    fn es_android(&self, t: &Tarea) -> bool {
+        let Some(x) = t.v.toplevel() else { return false };
+        let Ok(c) = self.dh.get_client(x.wl_surface().id()) else { return false };
+        let Ok(cred) = c.get_credentials(&self.dh) else { return false };
+        std::fs::read_to_string(format!("/proc/{}/comm", cred.pid)).is_ok_and(|s| s.starts_with("droidloom"))
+    }
     /// Dónde va cada ventana: las principales llenan; los diálogos, centrados y nunca más grandes que el sitio.
     pub fn sitio(&self, t: &Tarea) -> Rectangle<i32, Logical> {
         if let Some(m) = &t.marco {
             return self.sitio_e(t, m);
         }
-        let z = if t.llena { self.todo() } else { self.libre() };
+        let z = if t.llena { self.todo() } else if self.es_android(t) { self.libre_sin_teclado() } else { self.libre() };
         let hija = Self::es_dialogo(t);
         let g = t.v.geometry().size;
         if !hija || g.w == 0 {
@@ -149,7 +173,7 @@ impl Comp {
                 }
                 continue;
             }
-            let z = if t.llena { self.todo() } else { self.libre() };
+            let z = if t.llena { self.todo() } else if self.es_android(t) { self.libre_sin_teclado() } else { self.libre() };
             let hija = x.parent().is_some();
             x.with_pending_state(|s| {
                 s.size = (!hija).then_some(z.size);
@@ -566,3 +590,4 @@ delegate_xdg_decoration!(Comp);
 delegate_xdg_shell!(Comp);
 delegate_layer_shell!(Comp);
 delegate_kde_decoration!(Comp);
+delegate_presentation!(Comp);
