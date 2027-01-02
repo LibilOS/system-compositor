@@ -1,3 +1,9 @@
+libilos-compositor (0.1.14) trixie; urgency=medium
+
+  * Las apps que no se ven reciben el aviso: dejan de dibujar y sueltan memoria.
+
+ -- LibilOS <libilos@localhost>  Fri, 01 Jan 2027 20:55:13 -0600
+
 libilos-compositor (0.1.13) trixie; urgency=medium
 
   * Volver se decide al soltar y se puede cancelar; una flecha sigue al dedo en las apps ajenas.

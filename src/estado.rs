@@ -183,6 +183,8 @@ impl Comp {
                 if hija { s.states.unset(X::Maximized) } else { s.states.set(X::Maximized) };
                 if t.llena { s.states.set(X::Fullscreen) } else { s.states.unset(X::Fullscreen) };
                 if activa == Some(t.id) { s.states.set(X::Activated) } else { s.states.unset(X::Activated) };
+                // Detrás de otra app no se ve: deja de dibujar y puede soltar memoria. Su último cuadro sirve para Recientes.
+                if activa != Some(t.id) && !hija { s.states.set(X::Suspended) } else { s.states.unset(X::Suspended) };
             });
             if x.is_initial_configure_sent() {
                 x.send_pending_configure();
