@@ -30,24 +30,49 @@ impl Comp {
         let cerrado = self.cerrado();
         if !cerrado {
             if let Some(p) = self.seat.get_pointer() {
-                let q = p.current_location().to_physical(e).to_i32_round::<i32>().to_f64();
-                l.extend(MemoryRenderBufferRenderElement::from_buffer(r, q, &x.flecha.0, None, Some(Rectangle::from_size(x.flecha.1)), Some(Size::from((20, 28))), Kind::Unspecified).ok().map(Trozo::Propio));
+                if let Some((f, (b, entera))) = x.cursores.iter().find(|c| c.0 == x.forma) {
+                    let q = (p.current_location() - Point::from(f.punta())).to_physical(e).to_i32_round::<i32>().to_f64();
+                    let s = if *f == crate::letra::Forma::Flecha { (20, 28) } else { (28, 28) };
+                    l.extend(MemoryRenderBufferRenderElement::from_buffer(r, q, b, None, Some(Rectangle::from_size(*entera)), Some(Size::from(s)), Kind::Unspecified).ok().map(Trozo::Propio));
+                }
             }
+            let guia = self.guia();
             let llena = self.llena_e();
             for k in [Layer::Overlay, Layer::Top] {
                 if k == Layer::Overlay || !llena {
                     m.iter().filter(|x| x.0 == k).for_each(|(_, x, g)| app(r, &mut l, x.wl_surface(), *g));
                 }
             }
-            for (t, m) in self.visibles_e().into_iter().rev() {
-                let Some(x) = t.v.toplevel() else { continue };
+            let pone = |r: &mut R, l: &mut Vec<Trozo<R>>, (b, _): &crate::escritorio::Dibujo, de: Rectangle<f64, Logical>, a: Rectangle<i32, Logical>| {
+                let q = a.loc.to_f64().to_physical(e).to_i32_round::<i32>().to_f64();
+                l.extend(MemoryRenderBufferRenderElement::from_buffer(r, q, b, None, Some(de), Some(a.size), Kind::Unspecified).ok().map(Trozo::Propio));
+            };
+            for (n, (t, m)) in self.visibles_e().into_iter().rev().enumerate() {
+                // La que se arrastra va encima de la guía, que dice dónde quedará.
+                if let Some(g) = guia.filter(|_| n == 1) { pone(r, &mut l, &x.guia, Rectangle::from_size(x.guia.1), g) }
+                let Some(y) = t.v.toplevel() else { continue };
                 let z = self.sitio_e(t, m);
-                app(r, &mut l, x.wl_surface(), z.loc - t.v.geometry().loc);
+                app(r, &mut l, y.wl_surface(), z.loc - t.v.geometry().loc);
                 if let Some((_, (b, entera))) = m.barra.as_ref().filter(|_| !t.llena) {
                     let q = Point::<i32, Logical>::from((z.loc.x, z.loc.y - crate::escritorio::BARRA)).to_f64().to_physical(e).to_i32_round::<i32>().to_f64();
                     l.extend(MemoryRenderBufferRenderElement::from_buffer(r, q, b, None, Some(Rectangle::from_size(*entera)), Some(Size::from((z.size.w, crate::escritorio::BARRA))), Kind::Unspecified).ok().map(Trozo::Propio));
                 }
+                if !t.llena && !m.maxi && m.pega == 0 {
+                    // La sombra en ocho trozos: las esquinas tal cual y los lados estirados.
+                    let (s, d) = (crate::escritorio::SOMBRA as i32, 8);
+                    let b = crate::escritorio::BARRA;
+                    let v = Rectangle::<i32, Logical>::new((z.loc.x - s, z.loc.y - b - s + 8).into(), (z.size.w + 2 * s, z.size.h + b + 2 * s).into());
+                    let (c, n) = (s + d, 2 * (s + d));
+                    let tramo = |i: i32, largo: i32| match i { 0 => (0, c, 0, c), 1 => (c - 1, 2, c, largo - 2 * c), _ => (n - c, c, largo - c, c) };
+                    for (i, j) in [(0, 0), (1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (1, 2), (2, 2)] {
+                        let (a, b) = (tramo(i, v.size.w), tramo(j, v.size.h));
+                        if a.3 > 0 && b.3 > 0 {
+                            pone(r, &mut l, &x.sombra, Rectangle::new((f64::from(a.0), f64::from(b.0)).into(), (f64::from(a.1), f64::from(b.1)).into()), Rectangle::new((v.loc.x + a.2, v.loc.y + b.2).into(), (a.3, b.3).into()));
+                        }
+                    }
+                }
             }
+            if let Some(g) = guia.filter(|_| self.visibles_e().len() == 1) { pone(r, &mut l, &x.guia, Rectangle::from_size(x.guia.1), g) }
         }
         // Bloqueado solo queda el fondo.
         for k in [Layer::Bottom, Layer::Background] {
@@ -56,6 +81,10 @@ impl Comp {
         l
     }
     pub fn elementos<R: Renderer + ImportAll + ImportMem>(&self, r: &mut R) -> Vec<Trozo<R>> where R::TextureId: Clone + Texture + Send + 'static {
+        self.elementos_de(r, false)
+    }
+    /// Con `callado`, sin la capa de la Shell que en ese momento muestra un aviso.
+    fn elementos_de<R: Renderer + ImportAll + ImportMem>(&self, r: &mut R, callado: bool) -> Vec<Trozo<R>> where R::TextureId: Clone + Texture + Send + 'static {
         let Some(o) = &self.salida else { return vec![] };
         let e = o.current_scale().fractional_scale();
         let mut l: Vec<Trozo<R>> = self.encendido.as_ref().map_or_else(Vec::new, |x| x.trozos(r, e));
@@ -72,7 +101,7 @@ impl Comp {
         let llena = self.tarea().is_some_and(|t| t.llena);
         for k in [Layer::Overlay, Layer::Top] {
             if k == Layer::Overlay || !llena {
-                for (_, x, g) in m.iter().filter(|x| x.0 == k) {
+                for (_, x, g) in m.iter().filter(|x| x.0 == k && !(callado && x.1.namespace() == "libilos-todo")) {
                     pon(x.wl_surface(), *g);
                 }
             }
@@ -237,7 +266,7 @@ impl Comp {
             d.render_output(r, f, 0, &l, FONDO).ok()?;
         } else {
             // Lo que no debe salir del teléfono se queda en un fondo liso.
-            let l = if de == De::Transmitido && self.reservado() { vec![] } else { self.elementos(r) };
+            let l = if de == De::Transmitido && self.reservado() { vec![] } else { self.elementos_de(r, de == De::Transmitido && self.canal.aviso.is_some()) };
             d.render_output(r, f, 0, &l, FONDO).ok()?;
         }
         Some(())

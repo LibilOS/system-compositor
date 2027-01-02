@@ -2,11 +2,13 @@
 //! ventanas; el teléfono sigue con una app a la vez. Se maneja por un canal propio, solo del usuario:
 //!   pone ANCHO ALTO ESCALA · quita        la crea quien transmite, y dura lo que dure su conexión
 //!   mueve X Y · boton N 0|1 · rueda X Y   el trackpad del teléfono
-//!   mira · toca|trae|lleva|mini|maxi|cierra ID · abre APP   la barra de tareas
+//!   tecla CODIGO 0|1                      una tecla física
+//!   aviso 0|1 · oscuro 0|1                 muestra un aviso, que tampoco sale al duplicar · aspecto de las barras
+//!   mira · despeja · toca|trae|lleva|mini|maxi|cierra ID · abre APP   la barra de tareas
 //!   privado 0|1                           la Shell avisa que muestra una llamada: al duplicar no se ve
-use crate::{estado::{Cliente, Comp, Tarea}, letra::{self, Letra}, Error};
+use crate::{estado::{Cliente, Comp, Tarea}, letra::{self, Aspecto, Forma, Letra}, Error};
 use smithay::{
-    backend::{allocator::Fourcc, input::{Axis, ButtonState}, renderer::element::memory::MemoryRenderBuffer},
+    backend::{allocator::Fourcc, input::{Axis, ButtonState, KeyState}, renderer::element::memory::MemoryRenderBuffer},
     desktop::{layer_map_for_output, WindowSurfaceType},
     input::pointer::MotionEvent,
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -26,21 +28,26 @@ pub const ZOCALO: &str = "wayland-escritorio";
 pub type Dibujo = (MemoryRenderBuffer, Size<f64, Logical>);
 /// Lugar y estado de una ventana del escritorio. `r` es la app, sin su barra.
 #[derive(Default)]
-pub struct Marco { pub r: Rectangle<i32, Logical>, pub maxi: bool, pub mini: bool, pub barra: Option<(String, Dibujo)> }
+pub struct Marco { pub r: Rectangle<i32, Logical>, pub maxi: bool, /** Ocupa media pantalla: -1 la izquierda, 1 la derecha. */ pub pega: i8, pub mini: bool, pub barra: Option<((Aspecto, i32, String), Dibujo)> }
 #[derive(Clone, Copy)]
 enum Gesto { Mover, Medir(ResizeEdge) }
-struct Arrastre { id: u32, g: Gesto, de: Point<f64, Logical>, r: Rectangle<i32, Logical> }
-pub struct Escritorio { pub o: Output, pub flecha: Dibujo, letra: Option<Letra>, duena: u64, arrastre: Option<Arrastre>, propio: bool, clic: Option<(u32, Instant)>, hijo: Option<Child>, caidas: u8, pub cuadro: Instant }
+struct Arrastre { id: u32, g: Gesto, de: Point<f64, Logical>, r: Rectangle<i32, Logical>, /** Dónde quedará al soltar: 2 arriba, -1 y 1 a los lados. */ va: i8 }
+pub struct Escritorio { pub o: Output, /** Dibujos del cursor ya hechos, el que toca y el que pide la app. */ pub cursores: Vec<(Forma, Dibujo)>, pub forma: Forma, pub sombra: Dibujo, pub guia: Dibujo, sobre: Option<(u32, i32)>, solo: bool, ronda: Option<(Vec<u32>, usize)>, despejadas: Vec<u32>, letra: Option<Letra>, duena: u64, arrastre: Option<Arrastre>, propio: bool, clic: Option<(u32, Instant)>, hijo: Option<Child>, caidas: u8, pub cuadro: Instant }
 /// Alguien conectado al canal.
 struct Oyente { n: u64, s: UnixStream, resto: Vec<u8>, mira: bool }
 #[derive(Default)]
-pub struct Canal { l: Vec<Oyente>, serie: u64, dicho: String, esperada: Option<(String, Instant)>, pub privado: Option<u64> }
+pub struct Canal { l: Vec<Oyente>, serie: u64, dicho: String, esperada: Option<(String, Instant)>, pub privado: Option<u64>, pub aviso: Option<u64>, oscuro: bool }
 enum Golpe { App(u32, WlSurface, Point<f64, Logical>), Barra(u32, i32), Borde(u32, ResizeEdge), Capa(WlSurface, Point<f64, Logical>), Nada }
 
 /// Igual que en la Shell: «org.libilos.Notas.desktop» y «org.libilos.notas» son la misma app.
 fn llano(a: &str) -> String {
     a.trim_end_matches(".desktop").to_lowercase()
 }
+/// Lo que la sombra sale de la ventana.
+pub const SOMBRA: f32 = 40.0;
+/// Con Super o Alt, desde un teclado de verdad.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Atajo { Menu, Izquierda, Derecha, Arriba, Abajo, Despeja, Cierra, Otra, FinOtra, Nada }
 fn memoria(z: &letra::Lienzo) -> Dibujo {
     (MemoryRenderBuffer::from_slice(&z.d, Fourcc::Argb8888, (z.w, z.h), 1, Transform::Normal, None), (f64::from(z.w), f64::from(z.h)).into())
 }
@@ -93,6 +100,10 @@ impl Comp {
             self.canal.privado = None;
             self.sucia = true;
         }
+        if self.canal.aviso == Some(n) {
+            self.canal.aviso = None;
+            self.sucia = true;
+        }
         if self.escritorio.as_ref().is_some_and(|e| e.duena == n) {
             self.quitar_escritorio();
         }
@@ -124,6 +135,14 @@ impl Comp {
                 self.canal.privado = (a > 0.0).then_some(n);
                 self.sucia = true;
             }
+            "aviso" => {
+                self.canal.aviso = (a > 0.0).then_some(n);
+                self.sucia = true;
+            }
+            "oscuro" => {
+                self.canal.oscuro = a > 0.0;
+                self.sucia_e = true;
+            }
             // Lo que sigue maneja el escritorio: con el teléfono bloqueado no responde.
             _ if self.escritorio.is_none() || self.cerrado() => (),
             "mueve" => {
@@ -141,6 +160,9 @@ impl Comp {
                 }
                 self.fin_puntero();
             }
+            "despeja" => self.despejar(),
+            // Como la numera el kernel: 1 a 247 son las de un teclado.
+            "tecla" if (1.0..248.0).contains(&a) => self.teclea((a as u32 + 8).into(), if b > 0.0 { KeyState::Pressed } else { KeyState::Released }, time),
             "abre" => {
                 let q = llano(r);
                 if let Some(id) = self.tareas.iter().rev().find(|t| t.lista && llano(&Self::rotulos(t).1) == q).map(|t| t.id) {
@@ -193,10 +215,11 @@ impl Comp {
         let modo = Mode { size: (w, h).into(), refresh: 30_000 };
         let k = (k * 120.0).round() / 120.0;
         o.change_current_state(Some(modo), Some(Transform::Normal), Some(Scale::Fractional(k)), Some((0, 0).into()));
-        self.escritorio = Some(Escritorio { o, flecha: memoria(&letra::flecha(k as f32)), letra: Letra::nueva(), duena: n, arrastre: None, propio: false, clic: None, hijo: None, caidas: 0, cuadro: Instant::now() });
+        self.escritorio = Some(Escritorio { o, cursores: vec![], forma: Forma::Flecha, sombra: memoria(&letra::sombra(SOMBRA)), guia: memoria(&letra::liso([0x5b, 0x8c, 0xff], 0.32)), sobre: None, solo: false, ronda: None, despejadas: vec![], letra: Letra::nueva(), duena: n, arrastre: None, propio: false, clic: None, hijo: None, caidas: 0, cuadro: Instant::now() });
         self.descartar(crate::protocolos::De::Transmitido);
         self.abrir_barra();
         let z = self.todo_e().size;
+        self.mirar_cursor(Point::default());
         self.apuntar((f64::from(z.w) / 2.0, f64::from(z.h) / 2.0).into(), self.inicio.elapsed().as_millis() as u32);
         self.fin_puntero();
         self.sucia_e = true;
@@ -326,8 +349,8 @@ impl Comp {
     }
     pub fn maximizar(&mut self, id: u32) {
         if let Some(m) = self.tareas.iter_mut().find(|t| t.id == id && !Self::es_dialogo(t)).and_then(|t| t.marco.as_mut()) {
-            m.maxi = !m.maxi;
-            m.mini = false;
+            // Desde media pantalla pasa a entera; desde entera, a su tamaño.
+            (m.maxi, m.pega, m.mini) = (!m.maxi, 0, false);
             self.activar(Some(id));
         }
     }
@@ -339,6 +362,10 @@ impl Comp {
         }
         if m.maxi {
             return Rectangle::new((z.loc.x, z.loc.y + BARRA).into(), (z.size.w, (z.size.h - BARRA).max(1)).into());
+        }
+        if m.pega != 0 {
+            let w = z.size.w / 2;
+            return Rectangle::new((if m.pega < 0 { z.loc.x } else { z.loc.x + w }, z.loc.y + BARRA).into(), (if m.pega < 0 { w } else { z.size.w - w }, (z.size.h - BARRA).max(1)).into());
         }
         let g = t.v.geometry().size;
         Rectangle::new(m.r.loc, if g.w > 0 && g.h > 0 { g } else { m.r.size })
@@ -358,11 +385,13 @@ impl Comp {
             let t = &self.tareas[i];
             let Some(m) = t.marco.as_ref().filter(|m| !m.mini && t.lista && !t.llena) else { continue };
             let (w, titulo, si) = ((f64::from(self.sitio_e(t, m).size.w) * k).round() as i32, Self::rotulos(t).0, activa == Some(t.id));
-            let clave = format!("{w} {si} {} {titulo}", m.maxi);
+            let sobre = self.escritorio.as_ref().and_then(|e| e.sobre).filter(|s| s.0 == t.id).map(|s| s.1);
+            let a = Aspecto { activa: si, maxi: m.maxi, recta: m.pega != 0, oscuro: self.canal.oscuro, sobre };
+            let clave = (a, w, titulo.clone());
             if m.barra.as_ref().is_some_and(|b| b.0 == clave) {
                 continue;
             }
-            let z = letra::barra(self.escritorio.as_ref().and_then(|e| e.letra.as_ref()), &titulo, (w, (f64::from(BARRA) * k).round() as i32), k as f32, BOTON as f32, si, m.maxi);
+            let z = letra::barra(self.escritorio.as_ref().and_then(|e| e.letra.as_ref()), &titulo, (w, (f64::from(BARRA) * k).round() as i32), k as f32, BOTON as f32, a);
             if let Some(m) = &mut self.tareas[i].marco { m.barra = Some((clave, memoria(&z))) }
         }
     }
@@ -388,7 +417,7 @@ impl Comp {
                 return Golpe::Barra(t.id, (r.size.w - 1 - x) / BOTON);
             }
             let b = BORDE;
-            if !m.maxi && !Self::es_dialogo(t) && (-b..r.size.w + b).contains(&x) && (-BARRA - b..r.size.h + b).contains(&y) {
+            if !m.maxi && m.pega == 0 && !Self::es_dialogo(t) && (-b..r.size.w + b).contains(&x) && (-BARRA - b..r.size.h + b).contains(&y) {
                 let (i, d, a, c) = (x < b, x >= r.size.w - b, y < -BARRA, y >= r.size.h);
                 return Golpe::Borde(t.id, match (i, d, a, c) {
                     (true, _, true, _) => ResizeEdge::TopLeft, (_, true, true, _) => ResizeEdge::TopRight, (true, _, _, true) => ResizeEdge::BottomLeft, (_, true, _, true) => ResizeEdge::BottomRight,
@@ -408,7 +437,7 @@ impl Comp {
     fn agarrar(&mut self, id: u32, g: Gesto) {
         let de = self.seat.get_pointer().map_or_else(Point::default, |x| x.current_location());
         let Some(r) = self.tareas.iter().find(|t| t.id == id).and_then(|t| Some(self.sitio_e(t, t.marco.as_ref()?))) else { return };
-        if let Some(e) = &mut self.escritorio { e.arrastre = Some(Arrastre { id, g, de, r }) }
+        if let Some(e) = &mut self.escritorio { e.arrastre = Some(Arrastre { id, g, de, r, va: 0 }) }
     }
     /// La app pidió que la muevan o la midan con el botón apretado.
     pub fn agarrar_app(&mut self, s: &WlSurface, bordes: Option<ResizeEdge>) {
@@ -424,10 +453,10 @@ impl Comp {
         let Some(m) = self.tareas.iter_mut().find(|t| t.id == id).and_then(|t| t.marco.as_mut()) else { return };
         match g {
             Gesto::Mover => {
-                if m.maxi {
+                if m.maxi || m.pega != 0 {
                     // Al arrastrar una maximizada vuelve a su tamaño, bajo el cursor.
                     if d.x.abs() + d.y.abs() < 12 { return }
-                    m.maxi = false;
+                    (m.maxi, m.pega) = (false, 0);
                     m.r.loc = (p.x as i32 - m.r.size.w / 2, p.y as i32 + BARRA / 2).into();
                     let r = m.r;
                     if let Some(a) = self.escritorio.as_mut().and_then(|e| e.arrastre.as_mut()) { (a.de, a.r) = (p, r) }
@@ -438,6 +467,9 @@ impl Comp {
                 let x = (r.loc.x + d.x).clamp(z.loc.x + 90 - r.size.w, (z.loc.x + z.size.w - 90).max(0));
                 let y = (r.loc.y + d.y).clamp(z.loc.y + BARRA, (z.loc.y + z.size.h).max(z.loc.y + BARRA));
                 m.r.loc = (x, y).into();
+                // Al llegar al borde se ofrece media pantalla, o entera arriba.
+                let va = if p.x < 3.0 { -1 } else if p.x > f64::from(z.size.w) - 4.0 { 1 } else if p.y < 3.0 { 2 } else { 0 };
+                if let Some(a) = self.escritorio.as_mut().and_then(|e| e.arrastre.as_mut()) { a.va = va }
             }
             Gesto::Medir(b) => {
                 let b = b as u32;
@@ -461,7 +493,12 @@ impl Comp {
         if !abajo {
             let Some(e) = &mut self.escritorio else { return false };
             let propio = std::mem::take(&mut e.propio);
-            if e.arrastre.take().is_some() {
+            if let Some(a) = e.arrastre.take() {
+                if a.va != 0 {
+                    // Al soltarla de ahí volverá a donde estaba, no al borde.
+                    if let Some(m) = self.tareas.iter_mut().find(|t| t.id == a.id).and_then(|t| t.marco.as_mut()) { m.r.loc = a.r.loc }
+                    self.pegar(a.id, a.va);
+                }
                 // Desde aquí el puntero vuelve a ser de lo que tenga debajo.
                 self.apuntar(p, self.inicio.elapsed().as_millis() as u32);
             }
@@ -487,6 +524,115 @@ impl Comp {
         };
         if let Some(e) = &mut self.escritorio { e.propio = true }
         pasa
+    }
+}
+/// Lo que no es empujar botones: acoplar, atajos y el cursor.
+impl Comp {
+    /// Media pantalla a un lado, o entera con 2. Con 0 vuelve a su tamaño.
+    pub fn pegar(&mut self, id: u32, va: i8) {
+        if let Some(m) = self.tareas.iter_mut().find(|t| t.id == id && !Self::es_dialogo(t)).and_then(|t| t.marco.as_mut()) {
+            (m.maxi, m.pega, m.mini) = (va == 2, if va == 2 { 0 } else { va }, false);
+            self.activar(Some(id));
+        }
+    }
+    /// Dónde quedaría la ventana que se arrastra, con su barra.
+    pub fn guia(&self) -> Option<Rectangle<i32, Logical>> {
+        let a = self.escritorio.as_ref()?.arrastre.as_ref().filter(|a| a.va != 0)?;
+        let (z, w) = (self.libre_e(), self.libre_e().size.w / 2);
+        let r = match a.va { -1 => Rectangle::new(z.loc, (w, z.size.h).into()), 1 => Rectangle::new((z.loc.x + w, z.loc.y).into(), (z.size.w - w, z.size.h).into()), _ => z };
+        Some(Rectangle::new((r.loc.x + 8, r.loc.y + 8).into(), ((r.size.w - 16).max(1), (r.size.h - 16).max(1)).into()))
+    }
+    /// Muestra el escritorio; otra vez, devuelve lo que había.
+    pub fn despejar(&mut self) {
+        let v: Vec<u32> = self.visibles_e().iter().map(|(t, _)| t.id).collect();
+        let Some(e) = &mut self.escritorio else { return };
+        if v.is_empty() {
+            let l = std::mem::take(&mut e.despejadas);
+            for t in &mut self.tareas {
+                if let Some(m) = t.marco.as_mut().filter(|_| l.contains(&t.id)) { m.mini = false }
+            }
+            let s = self.siguiente_e();
+            return self.activar(s);
+        }
+        e.despejadas.clone_from(&v);
+        for t in &mut self.tareas {
+            if let Some(m) = t.marco.as_mut().filter(|_| v.contains(&t.id)) { m.mini = true }
+        }
+        self.activa_e = None;
+        self.acomodar();
+        self.enfocar();
+        self.avisar_tareas();
+    }
+    /// Qué atajo es esta tecla, si lo es. `k` va como la numera el kernel.
+    pub fn atajo(&mut self, k: u32, baja: bool, sup: bool, alt: bool) -> Option<Atajo> {
+        if self.escritorio.is_none() || self.cerrado() {
+            return None;
+        }
+        let e = self.escritorio.as_mut()?;
+        if matches!(k, 125 | 126) {
+            // Super sola abre el menú, al soltarla.
+            let abre = !baja && e.solo;
+            e.solo = baja;
+            return Some(if abre { Atajo::Menu } else { Atajo::Nada });
+        }
+        if baja { e.solo = false }
+        if !baja && matches!(k, 56 | 100) && e.ronda.is_some() {
+            return Some(Atajo::FinOtra);
+        }
+        let a = match k {
+            105 if sup => Atajo::Izquierda,
+            106 if sup => Atajo::Derecha,
+            103 if sup => Atajo::Arriba,
+            108 if sup => Atajo::Abajo,
+            32 if sup => Atajo::Despeja,
+            62 if alt => Atajo::Cierra,
+            15 if alt => Atajo::Otra,
+            _ => return None,
+        };
+        Some(if baja { a } else { Atajo::Nada })
+    }
+    pub fn haz_atajo(&mut self, a: Atajo) {
+        let id = self.activa_e;
+        let m = id.and_then(|id| self.tareas.iter().find(|t| t.id == id)).and_then(|t| t.marco.as_ref()).map(|m| (m.maxi, m.pega));
+        match (a, id, m) {
+            (Atajo::Menu, ..) => self.canal.l.iter_mut().filter(|x| x.mira).for_each(|x| { let _ = x.s.write_all(b"menu\n"); }),
+            (Atajo::Despeja, ..) => self.despejar(),
+            (Atajo::Otra, ..) => {
+                // Mientras no se suelte Alt se recorren todas, de la más reciente a la más vieja.
+                let l: Vec<u32> = self.tareas.iter().rev().filter(|t| t.lista && t.marco.is_some() && !Self::es_dialogo(t)).map(|t| t.id).collect();
+                let Some(e) = &mut self.escritorio else { return };
+                let (l, n) = e.ronda.take().map_or((l, 1), |(l, n)| (l, n + 1));
+                if l.is_empty() { return }
+                let va = l[n % l.len()];
+                e.ronda = Some((l, n));
+                self.traer(va);
+            }
+            (Atajo::FinOtra, ..) => if let Some(e) = &mut self.escritorio { e.ronda = None },
+            (Atajo::Izquierda, Some(id), Some((_, p))) => self.pegar(id, if p == 1 { 0 } else { -1 }),
+            (Atajo::Derecha, Some(id), Some((_, p))) => self.pegar(id, if p == -1 { 0 } else { 1 }),
+            (Atajo::Arriba, Some(id), _) => self.pegar(id, 2),
+            (Atajo::Abajo, Some(id), Some((maxi, p))) => if maxi || p != 0 { self.pegar(id, 0) } else { self.minimizar(id) },
+            (Atajo::Cierra, Some(id), _) => if let Some(x) = self.tareas.iter().find(|t| t.id == id).and_then(|t| t.v.toplevel()) { x.send_close() },
+            _ => (),
+        }
+    }
+    /// El cursor dice qué pasará ahí, y el botón de la ventana se enciende.
+    pub fn mirar_cursor(&mut self, p: Point<f64, Logical>) {
+        let borde = |b: ResizeEdge| match b { ResizeEdge::Left | ResizeEdge::Right => Forma::Lados, ResizeEdge::Top | ResizeEdge::Bottom => Forma::Alto, ResizeEdge::TopLeft | ResizeEdge::BottomRight => Forma::Baja, _ => Forma::Sube };
+        let tira = self.escritorio.as_ref().and_then(|e| e.arrastre.as_ref()).map(|a| match a.g { Gesto::Medir(b) => borde(b), Gesto::Mover => Forma::Flecha });
+        let (f, sobre) = match tira {
+            Some(f) => (f, None),
+            None => match self.golpe(p) {
+                Golpe::Borde(_, b) => (borde(b), None),
+                Golpe::Barra(id, n) => (Forma::Flecha, (n < 3).then_some((id, n))),
+                Golpe::App(..) | Golpe::Capa(..) => (self.cursor_app, None),
+                Golpe::Nada => (Forma::Flecha, None),
+            },
+        };
+        let Some(e) = &mut self.escritorio else { return };
+        (e.forma, e.sobre) = (f, sobre);
+        let k = e.o.current_scale().fractional_scale() as f32;
+        if !e.cursores.iter().any(|c| c.0 == f) { e.cursores.push((f, memoria(&letra::cursor(f, k)))) }
     }
 }
 impl Drop for Escritorio {

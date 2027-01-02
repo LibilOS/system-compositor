@@ -60,6 +60,8 @@ pub struct Comp {
     /// La ventana delante en el escritorio, y si el teclado es suyo o del teléfono.
     pub activa_e: Option<u32>,
     pub mando: bool,
+    /** El cursor que pide la app bajo el puntero. */
+    pub cursor_app: crate::letra::Forma,
     /// Gesto lateral desde el borde para retroceder en la app activa: (dedo, inicio, borde derecho, ya enviado).
     pub gesto_atras: Option<crate::volver::Gesto>,
     pub flechas: std::cell::RefCell<Option<crate::volver::Flechas>>,
@@ -102,7 +104,7 @@ impl Comp {
             comp: CompositorState::new::<Self>(&dh), xdg: XdgShellState::new::<Self>(&dh), capas: WlrLayerShellState::new::<Self>(&dh), shm: ShmState::new::<Self>(&dh, vec![]), dmabuf: DmabufState::new(),
             datos: DataDeviceState::new::<Self>(&dh), control: DataControlState::new::<Self, _>(&dh, Some(&primaria), |_| true), primaria, activacion: XdgActivationState::new::<Self>(&dh), marcos: KdeDecorationState::new::<Self>(&dh, smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode::Server),
             _otros: (OutputManagerState::new_with_xdg_output::<Self>(&dh), XdgDecorationState::new::<Self>(&dh), FractionalScaleManagerState::new::<Self>(&dh), ViewporterState::new::<Self>(&dh), TextInputManagerState::new::<Self>(&dh), InputMethodManagerState::new::<Self, _>(&dh, |_| true), VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true), CursorShapeManagerState::new::<Self>(&dh), PresentationState::new::<Self>(&dh, libc::CLOCK_MONOTONIC as u32)),
-            dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, tapa_desde: None, tapada: false, vistas: Default::default(), acomodo: std::time::Instant::now(), despide: std::time::Instant::now(), encendido: None, sucia: true, sucia_e: false, escritorio: None, canal: Canal::default(), activa_e: None, mando: false, gesto_atras: None, flechas: Default::default(), tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(), efectos: crate::efectos::Efectos::default(),
+            dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, tapa_desde: None, tapada: false, vistas: Default::default(), acomodo: std::time::Instant::now(), despide: std::time::Instant::now(), encendido: None, sucia: true, sucia_e: false, escritorio: None, canal: Canal::default(), activa_e: None, mando: false, cursor_app: Default::default(), gesto_atras: None, flechas: Default::default(), tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(), efectos: crate::efectos::Efectos::default(),
         })
     }
     pub fn repasar(&mut self) {
@@ -172,10 +174,11 @@ impl Comp {
             if let Some(m) = &t.marco {
                 let (z, hija) = (self.libre_e(), Self::es_dialogo(t));
                 // Sin medida todavía, la app elige la suya.
-                let s = if t.llena || m.maxi { Some(self.sitio_e(t, m).size) } else { Some(m.r.size).filter(|s| s.w > 0 && !hija) };
+                let s = if t.llena || m.maxi || m.pega != 0 { Some(self.sitio_e(t, m).size) } else { Some(m.r.size).filter(|s| s.w > 0 && !hija) };
                 x.with_pending_state(|e| {
                     (e.size, e.bounds) = (s, Some((z.size.w - 40, z.size.h - crate::escritorio::BARRA - 24).into()));
-                    for (k, si) in [(X::Maximized, m.maxi), (X::Fullscreen, t.llena), (X::Activated, self.activa_e == Some(t.id))] {
+                    for (k, si) in [(X::Maximized, m.maxi), (X::Fullscreen, t.llena), (X::Activated, self.activa_e == Some(t.id)), (X::Suspended, m.mini)] {
+                        // Minimizada descansa; al traerla del teléfono hay que despertarla.
                         if si { e.states.set(k) } else { e.states.unset(k) };
                     }
                 });
@@ -267,10 +270,16 @@ impl Comp {
         let r = m.layers().rev().find(|l| l.can_receive_keyboard_focus() && l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive && matches!(l.layer(), Layer::Top | Layer::Overlay)).map(|l| l.wl_surface().clone());
         r
     }
+    /// El menú de apps del escritorio, para buscar escribiendo.
+    fn capa_exclusiva_e(&self) -> Option<WlSurface> {
+        let m = layer_map_for_output(&self.escritorio.as_ref()?.o);
+        let r = m.layers().rev().find(|l| l.can_receive_keyboard_focus() && l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive).map(|l| l.wl_surface().clone());
+        r
+    }
     /// El teclado va a una capa que lo exija; si no, a la app que se ve.
     pub fn enfocar(&mut self) {
         let en = |i: Option<u32>| i.and_then(|i| self.tareas.iter().find(|t| t.id == i));
-        let f = self.capa_exclusiva().or_else(|| if self.mando { en(self.activa_e) } else { self.tarea() }.and_then(|t| t.v.toplevel()).map(|t| t.wl_surface().clone()));
+        let f = self.capa_exclusiva().or_else(|| self.capa_exclusiva_e()).or_else(|| if self.mando { en(self.activa_e) } else { self.tarea() }.and_then(|t| t.v.toplevel()).map(|t| t.wl_surface().clone()));
         if let Some(k) = self.seat.get_keyboard() {
             if k.current_focus() != f {
                 k.set_focus(self, f, SERIAL_COUNTER.next_serial());
@@ -427,7 +436,26 @@ impl SeatHandler for Comp {
         set_data_device_focus(&self.dh, seat, c.clone());
         set_primary_focus(&self.dh, seat, c);
     }
-    fn cursor_image(&mut self, _: &Seat<Self>, _: CursorImageStatus) {}
+    fn cursor_image(&mut self, _: &Seat<Self>, i: CursorImageStatus) {
+        use crate::letra::Forma as F;
+        use smithay::input::pointer::CursorIcon as I;
+        self.cursor_app = match i {
+            CursorImageStatus::Hidden => F::Nada,
+            CursorImageStatus::Named(i) => match i {
+                I::Text | I::VerticalText => F::Texto,
+                I::Pointer | I::Grab | I::Grabbing => F::Mano,
+                I::Move | I::AllScroll => F::Mover,
+                I::EwResize | I::EResize | I::WResize | I::ColResize => F::Lados,
+                I::NsResize | I::NResize | I::SResize | I::RowResize => F::Alto,
+                I::NwseResize | I::NwResize | I::SeResize => F::Baja,
+                I::NeswResize | I::NeResize | I::SwResize => F::Sube,
+                _ => F::Flecha,
+            },
+            // Un dibujo propio de la app: con la flecha basta.
+            CursorImageStatus::Surface(_) => F::Flecha,
+        };
+        self.sucia_e = true;
+    }
 }
 impl TabletSeatHandler for Comp {}
 impl SelectionHandler for Comp {

@@ -13,7 +13,7 @@ class Canal:
             except TimeoutError: pass
         l = s.b.decode().split('fin\n')
         if len(l) > 1:
-            m = [x.split('\t') for x in l[-2].strip().split('\n')]
+            m = [x.split('\t') for x in l[-2].strip().split('\n') if x != 'menu']
             s.e = {'hay': m[0][1] == '1', 'cerrado': m[0][2] == '1', 'v': [dict(zip(('id', 'fuera', 'activa', 'mini', 'app', 'titulo'), x[1:])) for x in m[1:]]}
             s.b = l[-1].encode()
         return s.e

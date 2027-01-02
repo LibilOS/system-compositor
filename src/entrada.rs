@@ -61,7 +61,7 @@ impl Comp {
                 if self.gesto_atras.take().is_some() { self.sucia = true }
                 if let Some(t) = self.seat.get_touch() { t.cancel(self) }
             }
-            InputEvent::Keyboard { event } => if let Some(k) = self.seat.get_keyboard() { k.input::<(), _>(self, event.key_code(), event.state(), n, event.time_msec(), |_, _, _| FilterResult::Forward); },
+            InputEvent::Keyboard { event } => self.teclea(event.key_code(), event.state(), event.time_msec()),
             InputEvent::PointerMotion { event } => {
                 let p = self.seat.get_pointer().map_or_else(Point::default, |x| x.current_location()) + event.delta();
                 self.apuntar(p, event.time_msec());
@@ -89,6 +89,13 @@ impl Comp {
             }
             _ => (),
         }
+    }
+    /// Una tecla física. En el escritorio, algunas son atajos y la app no las recibe.
+    pub fn teclea(&mut self, c: Keycode, e: KeyState, t: u32) {
+        let Some(k) = self.seat.get_keyboard() else { return };
+        let (n, baja) = (c.raw().saturating_sub(8), e == KeyState::Pressed);
+        let a = k.input::<crate::escritorio::Atajo, _>(self, c, e, SERIAL_COUNTER.next_serial(), t, |s, m, _| s.atajo(n, baja, m.logo, m.alt).map_or(FilterResult::Forward, FilterResult::Intercept));
+        if let Some(a) = a { self.haz_atajo(a) }
     }
     /// Volver desde un lado, si la app de delante no lo hace sola (SRS-UI-003).
     fn gesto_baja(&mut self, slot: TouchSlot, p: Point<f64, Logical>, t: u32) {
@@ -127,6 +134,7 @@ impl Comp {
         }
         let f = if fuera { self.bajo_e(p) } else { self.bajo(p) };
         if let Some(x) = self.seat.get_pointer() { x.motion(self, f, &MotionEvent { location: p, serial: SERIAL_COUNTER.next_serial(), time }) }
+        if fuera { self.mirar_cursor(p) }
     }
     pub fn boton(&mut self, button: u32, state: ButtonState, time: u32) {
         let Some(x) = self.seat.get_pointer() else { return };

@@ -111,11 +111,20 @@ impl Letra {
     }
 }
 const BLANCO: [u8; 3] = [255, 255, 255];
+/// Cómo está una ventana, para pintar su barra.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Aspecto { pub activa: bool, pub maxi: bool, pub recta: bool, pub oscuro: bool, /** Botón bajo el cursor, contando desde cerrar. */ pub sobre: Option<i32> }
 /// Barra de una ventana: `k` son puntos de pantalla por punto lógico; `boton`, el ancho de cada botón.
-pub fn barra(l: Option<&Letra>, t: &str, (w, h): (i32, i32), k: f32, boton: f32, activa: bool, maxi: bool) -> Lienzo {
+pub fn barra(l: Option<&Letra>, t: &str, (w, h): (i32, i32), k: f32, boton: f32, v: Aspecto) -> Lienzo {
+    let Aspecto { activa, maxi, recta, oscuro, sobre } = v;
     let mut z = Lienzo::nuevo(w, h);
-    let (fondo, tinta) = if activa { ([0x12, 0x25, 0x6b], BLANCO) } else { ([0xc9, 0xd6, 0xef], [0x3d, 0x4a, 0x78]) };
-    let (wf, hf, r) = (w as f32, h as f32, if maxi { 0.0 } else { 14.0 * k });
+    let (fondo, tinta) = match (oscuro, activa) {
+        (true, true) => ([0x20, 0x24, 0x2e], BLANCO),
+        (true, false) => ([0x16, 0x19, 0x20], [0x8c, 0x95, 0xa8]),
+        (false, true) => ([0xf4, 0xf6, 0xfa], [0x16, 0x1a, 0x24]),
+        (false, false) => ([0xe2, 0xe6, 0xee], [0x7d, 0x86, 0x99]),
+    };
+    let (wf, hf, r) = (w as f32, h as f32, if maxi || recta { 0.0 } else { 14.0 * k });
     z.forma((0.0, 0.0, wf, hf), fondo, |x, y| {
         let (dx, dy) = ((r - x).max(x - (wf - r)).max(0.0), (r - y).max(0.0));
         if r > 0.0 && dx > 0.0 && dy > 0.0 { dx.hypot(dy) - r } else { -1.0 }
@@ -126,11 +135,27 @@ pub fn barra(l: Option<&Letra>, t: &str, (w, h): (i32, i32), k: f32, boton: f32,
     }
     let (m, y, g) = (5.5 * k, hf / 2.0, 1.8 * k);
     let x = |i: f32| wf - b * i - b / 2.0;
+    let mut tinta = tinta;
+    if let Some(i) = sobre.filter(|i| (0..3).contains(i)) {
+        let (c, r) = (x(i as f32), 13.0 * k);
+        let gris = if oscuro { [0x3a, 0x40, 0x4f] } else { [0xd5, 0xda, 0xe4] };
+        z.forma((c - r, y - r, c + r, y + r), if i == 0 { [0xe5, 0x3e, 0x46] } else { gris }, |px, py| (px - c).hypot(py - y) - r);
+    }
     z.raya((x(2.0) - m, y), (x(2.0) + m, y), g, tinta);
     let (a, c) = (x(1.0) - m, x(1.0) + m);
-    for (p, q) in [((a, y - m), (c, y - m)), ((c, y - m), (c, y + m)), ((c, y + m), (a, y + m)), ((a, y + m), (a, y - m))] {
-        z.raya(p, q, g, tinta);
+    let cuadro = |z: &mut Lienzo, (a, b, c, d): (f32, f32, f32, f32)| {
+        for (p, q) in [((a, b), (c, b)), ((c, b), (c, d)), ((c, d), (a, d)), ((a, d), (a, b))] { z.raya(p, q, g, tinta) }
+    };
+    if maxi {
+        // Dos hojas: volverla a su tamaño.
+        let s = 2.2 * k;
+        z.raya((a + s, y - m), (c, y - m), g, tinta);
+        z.raya((c, y - m), (c, y + m - s), g, tinta);
+        cuadro(&mut z, (a, y - m + s, c - s, y + m));
+    } else {
+        cuadro(&mut z, (a, y - m, c, y + m));
     }
+    if sobre == Some(0) { tinta = BLANCO }
     z.raya((x(0.0) - m, y - m), (x(0.0) + m, y + m), g, tinta);
     z.raya((x(0.0) + m, y - m), (x(0.0) - m, y + m), g, tinta);
     z
@@ -144,6 +169,58 @@ pub fn volver(d: f32, der: bool, lista: bool) -> Lienzo {
     z.forma((0.0, 0.0, d, d), fondo, |x, y| (x - c).hypot(y - c) - r + d * 0.022);
     let (h, s) = (d * 0.15, if der { -1.0 } else { 1.0 });
     for y in [-h, h] { z.raya((c + s * h * 0.45, c + y), (c - s * h * 0.55, c), d * 0.055, tinta) }
+    z
+}
+/// Dónde está el cursor y qué hará.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Forma { #[default] Flecha, Texto, Mano, Mover, Lados, Alto, Baja, Sube, Nada }
+impl Forma {
+    /// El punto que señala, desde la esquina del dibujo.
+    pub fn punta(self) -> (f64, f64) {
+        match self { Self::Flecha => (2.0, 2.0), Self::Mano => (9.0, 2.0), _ => (14.0, 14.0) }
+    }
+}
+pub fn cursor(f: Forma, k: f32) -> Lienzo {
+    let mut z = Lienzo::nuevo((28.0 * k) as i32, (28.0 * k) as i32);
+    const NEGRO: [u8; 3] = [0x10, 0x14, 0x2a];
+    let l: &[((f32, f32), (f32, f32))] = match f {
+        Forma::Flecha => return flecha(k),
+        Forma::Nada => return z,
+        Forma::Texto => &[((14.0, 5.0), (14.0, 23.0)), ((11.0, 4.5), (17.0, 4.5)), ((11.0, 23.5), (17.0, 23.5))],
+        Forma::Lados => &[((5.0, 14.0), (23.0, 14.0)), ((5.0, 14.0), (9.0, 10.0)), ((5.0, 14.0), (9.0, 18.0)), ((23.0, 14.0), (19.0, 10.0)), ((23.0, 14.0), (19.0, 18.0))],
+        Forma::Alto => &[((14.0, 5.0), (14.0, 23.0)), ((14.0, 5.0), (10.0, 9.0)), ((14.0, 5.0), (18.0, 9.0)), ((14.0, 23.0), (10.0, 19.0)), ((14.0, 23.0), (18.0, 19.0))],
+        Forma::Baja => &[((7.0, 7.0), (21.0, 21.0)), ((7.0, 7.0), (13.0, 7.0)), ((7.0, 7.0), (7.0, 13.0)), ((21.0, 21.0), (15.0, 21.0)), ((21.0, 21.0), (21.0, 15.0))],
+        Forma::Sube => &[((21.0, 7.0), (7.0, 21.0)), ((21.0, 7.0), (15.0, 7.0)), ((21.0, 7.0), (21.0, 13.0)), ((7.0, 21.0), (13.0, 21.0)), ((7.0, 21.0), (7.0, 15.0))],
+        Forma::Mover => &[((14.0, 4.0), (14.0, 24.0)), ((4.0, 14.0), (24.0, 14.0)), ((14.0, 4.0), (11.5, 6.5)), ((14.0, 4.0), (16.5, 6.5)), ((14.0, 24.0), (11.5, 21.5)), ((14.0, 24.0), (16.5, 21.5)), ((4.0, 14.0), (6.5, 11.5)), ((4.0, 14.0), (6.5, 16.5)), ((24.0, 14.0), (21.5, 11.5)), ((24.0, 14.0), (21.5, 16.5))],
+        // Un dedo que señala, y la palma.
+        Forma::Mano => &[((9.0, 4.0), (9.0, 16.0)), ((12.0, 11.0), (12.0, 17.0)), ((15.0, 12.0), (15.0, 17.0)), ((18.0, 13.0), (18.0, 18.0)), ((5.5, 14.0), (9.5, 20.0)), ((10.0, 18.0), (17.0, 19.0)), ((11.0, 21.0), (16.5, 21.0))],
+    };
+    let (g, e) = if f == Forma::Mano { (4.4, 2.6) } else { (2.0, 2.2) };
+    for (c, g) in [(NEGRO, g + e), (BLANCO, g)] {
+        for (a, b) in l { z.raya((a.0 * k, a.1 * k), (b.0 * k, b.1 * k), g * k, c) }
+    }
+    z
+}
+/// Sombra que se estira alrededor de cualquier ventana: `m` puntos hacia afuera.
+pub fn sombra(m: f32) -> Lienzo {
+    let n = (m * 2.0 + 16.0) as i32;
+    let mut z = Lienzo::nuevo(n, n);
+    let (a, r) = (n as f32, 14.0);
+    for y in 0..n {
+        for x in 0..n {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (dx, dy) = (((m + r) - px).max(px - (a - m - r)), ((m + r) - py).max(py - (a - m - r)));
+            let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+            let t = 1.0 - (d / m).clamp(0.0, 1.0);
+            z.punto(x, y, [0, 0, 0], 0.34 * t * t * t);
+        }
+    }
+    z
+}
+/// Un color liso que se estira.
+pub fn liso(c: [u8; 3], a: f32) -> Lienzo {
+    let mut z = Lienzo::nuevo(2, 2);
+    for i in 0..4 { z.punto(i % 2, i / 2, c, a) }
     z
 }
 /// Flecha blanca con borde oscuro: se ve sobre cualquier fondo.
@@ -177,15 +254,20 @@ mod pruebas {
     use super::*;
     #[test]
     fn dibuja_sin_salirse() {
-        let z = barra(None, "", (300, 50), 1.25, 44.0, true, false);
+        let si = Aspecto { activa: true, oscuro: true, ..Default::default() };
+        let z = barra(None, "", (300, 50), 1.25, 44.0, si);
         assert_eq!((z.d[3], z.d[(25 * 300 + 20) * 4 + 3]), (0, 255));
         // Con la letra del sistema, el título deja tinta clara.
         if let Some(l) = Letra::nueva() {
-            let z = barra(Some(&l), "Reloj", (300, 50), 1.25, 44.0, true, false);
+            let z = barra(Some(&l), "Reloj", (300, 50), 1.25, 44.0, si);
             assert!((0..50).any(|y| (20..60).any(|x| z.d[(y * 300 + x) * 4] > 200)));
         }
         // Diminuta o con la letra ausente, tampoco falla.
-        barra(None, "x", (1, 1), 1.25, 44.0, false, true);
+        barra(None, "x", (1, 1), 1.25, 44.0, Aspecto { maxi: true, sobre: Some(0), ..si });
+        for f in [Forma::Flecha, Forma::Texto, Forma::Mano, Forma::Mover, Forma::Lados, Forma::Alto, Forma::Baja, Forma::Sube] { assert!(cursor(f, 1.25).d.iter().any(|x| *x == 255), "{f:?}") }
+        assert!(cursor(Forma::Nada, 1.0).d.iter().all(|x| *x == 0));
+        let s = sombra(40.0);
+        assert!(s.d[3] == 0 && s.d[((s.w / 2) * s.w + 38) as usize * 4 + 3] > 40);
         for (a, b) in [(true, false), (false, true)] { assert!(volver(120.0, a, b).d.iter().any(|x| *x == 255)) }
         assert!(flecha(1.25).d.iter().any(|x| *x == 255));
     }
