@@ -52,6 +52,8 @@ fn salida(c: &mut Comp, nombre: &str, modo: Mode, mm: (i32, i32), conf: &Conf) {
 }
 pub fn iniciar(c: &mut Comp, conf: &Conf, virtual_: bool) -> Result<(), Error> {
     if !virtual_ {
+        // El cristal se anuncia solo donde hay GPU para pintarlo.
+        crate::efectos::anunciar(&c.dh);
         return panel(c, conf);
     }
     let m: Size<i32, Physical> = conf.get("output:HEADLESS-1").and_then(|m| m.get("mode")).and_then(|x| x.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?).into())).unwrap_or_else(|| (1080, 2400).into());
@@ -179,7 +181,7 @@ impl Comp {
                 }
                 esperando = p.espera.is_some();
                 if self.sucia && self.encendida && !esperando {
-                    let l = self.elementos(&mut p.r);
+                    let l = self.elementos_gles(&mut p.r);
                     match p.tubo.render_frame(&mut p.r, &l, FONDO, FrameFlags::DEFAULT) {
                         Ok(f) if !f.is_empty => match p.tubo.queue_frame(()) {
                             Ok(()) => p.espera = Some(Instant::now()),

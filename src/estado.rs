@@ -54,7 +54,8 @@ pub struct Comp {
     pub activa_e: Option<u32>,
     pub mando: bool,
     /// Gesto lateral desde el borde para retroceder en la app activa: (dedo, inicio, borde derecho, ya enviado).
-    pub gesto_atras: Option<(smithay::backend::input::TouchSlot, Point<f64, Logical>, bool, bool)>,
+    pub gesto_atras: Option<crate::volver::Gesto>,
+    pub flechas: std::cell::RefCell<Option<crate::volver::Flechas>>,
     /// De la más antigua a la más reciente; la última que no está minimizada es la que se ve.
     pub tareas: Vec<Tarea>,
     pub activa: Option<u32>,
@@ -65,6 +66,7 @@ pub struct Comp {
     pub copias: Vec<Copia>,
     pub lista: Tareas,
     pub salidas: Salidas,
+    pub efectos: crate::efectos::Efectos,
     comp: CompositorState,
     xdg: XdgShellState,
     capas: WlrLayerShellState,
@@ -92,7 +94,7 @@ impl Comp {
             comp: CompositorState::new::<Self>(&dh), xdg: XdgShellState::new::<Self>(&dh), capas: WlrLayerShellState::new::<Self>(&dh), shm: ShmState::new::<Self>(&dh, vec![]), dmabuf: DmabufState::new(),
             datos: DataDeviceState::new::<Self>(&dh), control: DataControlState::new::<Self, _>(&dh, Some(&primaria), |_| true), primaria, activacion: XdgActivationState::new::<Self>(&dh), marcos: KdeDecorationState::new::<Self>(&dh, smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode::Server),
             _otros: (OutputManagerState::new_with_xdg_output::<Self>(&dh), XdgDecorationState::new::<Self>(&dh), FractionalScaleManagerState::new::<Self>(&dh), ViewporterState::new::<Self>(&dh), TextInputManagerState::new::<Self>(&dh), InputMethodManagerState::new::<Self, _>(&dh, |_| true), VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true), CursorShapeManagerState::new::<Self>(&dh), PresentationState::new::<Self>(&dh, libc::CLOCK_MONOTONIC as u32)),
-            dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, encendido: None, sucia: true, sucia_e: false, escritorio: None, canal: Canal::default(), activa_e: None, mando: false, gesto_atras: None, tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(),
+            dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, encendido: None, sucia: true, sucia_e: false, escritorio: None, canal: Canal::default(), activa_e: None, mando: false, gesto_atras: None, flechas: Default::default(), tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(), efectos: crate::efectos::Efectos::default(),
         })
     }
     pub fn repasar(&mut self) {

@@ -135,6 +135,17 @@ pub fn barra(l: Option<&Letra>, t: &str, (w, h): (i32, i32), k: f32, boton: f32,
     z.raya((x(0.0) + m, y - m), (x(0.0) - m, y + m), g, tinta);
     z
 }
+/// Burbuja con la flecha de volver. Blanca cuando soltar ya vuelve.
+pub fn volver(d: f32, der: bool, lista: bool) -> Lienzo {
+    let mut z = Lienzo::nuevo(d as i32, d as i32);
+    let (c, r) = (d / 2.0, d / 2.0 - 1.0);
+    let (aro, fondo, tinta) = if lista { ([0xc4, 0xcc, 0xdc], BLANCO, [0x16, 0x1b, 0x28]) } else { ([0x6a, 0x74, 0x8c], [0x23, 0x29, 0x38], BLANCO) };
+    z.forma((0.0, 0.0, d, d), aro, |x, y| (x - c).hypot(y - c) - r);
+    z.forma((0.0, 0.0, d, d), fondo, |x, y| (x - c).hypot(y - c) - r + d * 0.022);
+    let (h, s) = (d * 0.15, if der { -1.0 } else { 1.0 });
+    for y in [-h, h] { z.raya((c + s * h * 0.45, c + y), (c - s * h * 0.55, c), d * 0.055, tinta) }
+    z
+}
 /// Flecha blanca con borde oscuro: se ve sobre cualquier fondo.
 pub fn flecha(k: f32) -> Lienzo {
     let mut z = Lienzo::nuevo((20.0 * k) as i32, (28.0 * k) as i32);
@@ -175,6 +186,7 @@ mod pruebas {
         }
         // Diminuta o con la letra ausente, tampoco falla.
         barra(None, "x", (1, 1), 1.25, 44.0, false, true);
+        for (a, b) in [(true, false), (false, true)] { assert!(volver(120.0, a, b).d.iter().any(|x| *x == 255)) }
         assert!(flecha(1.25).d.iter().any(|x| *x == 255));
     }
 }

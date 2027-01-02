@@ -10,3 +10,6 @@ description = "Compositor Wayland de LibilOS para teléfonos"
 [dependencies]
 libc = "0.2"
 smithay = { version = "0.7", default-features = false, features = ["backend_drm", "backend_gbm", "backend_egl", "backend_libinput", "backend_udev", "backend_session_libseat", "renderer_gl", "renderer_pixman", "desktop", "wayland_frontend"] }
+wayland-backend = "0.3"
+wayland-scanner = "0.31"
+wayland-server = "0.31"

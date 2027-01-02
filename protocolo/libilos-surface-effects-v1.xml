@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="libilos_surface_effects_v1">
+  <copyright>
+    Copyright (C) 2026 LibilOS.
+    SPDX-License-Identifier: GPL-3.0-or-later
+  </copyright>
+
+  <description summary="Efectos de superficie HyperOS para el compositor de LibilOS">
+    Permite a la Shell y a las aplicaciones pedir al compositor Wayland:
+    - Blur de fondo en tiempo real (Dual-Kawase) detrás de superficies translúcidas.
+    - Recorte continuo en esquinas squircle (superelipse L4).
+    - Pistas de transición para animaciones de apertura/cierre de ventanas.
+  </description>
+
+  <interface name="libilos_surface_effects_manager_v1" version="1">
+    <description summary="Fábrica de efectos por superficie">
+      Global que permite asociar un objeto `libilos_surface_effects_v1` a una `wl_surface`.
+    </description>
+
+    <request name="get_surface_effects">
+      <description summary="Asocia efectos visuales a una superficie">
+        Crea un manejador de efectos para la superficie dada. Solo puede existir uno activo
+        por superficie al mismo tiempo.
+      </description>
+      <arg name="id" type="new_id" interface="libilos_surface_effects_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="Destruye el manejador global del cliente"/>
+    </request>
+  </interface>
+
+  <interface name="libilos_surface_effects_v1" version="1">
+    <description summary="Efectos visuales aplicados por el compositor sobre una wl_surface">
+      Los cambios se aplican de forma atómica al confirmar la superficie (wl_surface.commit)
+      o en el siguiente cuadro del compositor.
+    </description>
+
+    <request name="set_backdrop_blur">
+      <description summary="Activa o desactiva el blur de fondo (glassmorphism) detrás de esta superficie">
+        `radius`: radio de difuminado en puntos lógicos (0 desactiva el blur).
+        `tint_rgba`: color de tinte empaquetado como 0xRRGGBBAA.
+        `saturation`: factor de saturación (ej. 1.25 para efecto cristal HyperOS).
+      </description>
+      <arg name="radius" type="fixed"/>
+      <arg name="tint_rgba" type="uint"/>
+      <arg name="saturation" type="fixed"/>
+    </request>
+
+    <request name="set_squircle_clip">
+      <description summary="Recorte continuo de esquinas squircle (superelipse L4)">
+        `radius`: radio de esquina en puntos lógicos (0 desactiva el recorte).
+      </description>
+      <arg name="radius" type="fixed"/>
+    </request>
+
+    <request name="set_transition_hint">
+      <description summary="Pista de origen para animaciones de apertura/cierre de ventana">
+        `kind`: 0 = ninguna, 1 = abrir desde icono, 2 = cerrar hacia icono, 3 = tarjeta multitarea.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+      <arg name="kind" type="uint"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="Elimina los efectos asociados a la superficie"/>
+    </request>
+  </interface>
+</protocol>

@@ -1,3 +1,28 @@
+libilos-compositor (0.1.13) trixie; urgency=medium
+
+  * Volver se decide al soltar y se puede cancelar; una flecha sigue al dedo en las apps ajenas.
+
+ -- LibilOS <libilos@localhost>  Fri, 01 Jan 2027 14:29:09 -0600
+
+libilos-compositor (0.1.12) trixie; urgency=medium
+
+  * El cristal baja el brillo de las apps claras para que se lea lo que va encima.
+
+ -- LibilOS <libilos@localhost>  Thu, 31 Dec 2026 18:20:00 -0600
+
+libilos-compositor (0.1.11) trixie; urgency=medium
+
+  * El fondo difuminado se reutiliza mientras no cambie nada detrás.
+
+ -- LibilOS <libilos@localhost>  Thu, 31 Dec 2026 14:25:00 -0600
+
+libilos-compositor (0.1.10) trixie; urgency=medium
+
+  * Cristal detrás de la interfaz: difumina la app que queda debajo del panel, con apertura gradual.
+  * El protocolo se anuncia solo cuando hay GPU.
+
+ -- LibilOS <libilos@localhost>  Thu, 31 Dec 2026 04:30:00 -0600
+
 libilos-compositor (0.1.9) trixie; urgency=medium
 
   * Superpone el teclado sobre ventanas Android sin redimensionar su display (evita que Android recree la Activity y cierre el teclado).

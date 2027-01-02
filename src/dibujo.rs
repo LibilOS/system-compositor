@@ -59,6 +59,7 @@ impl Comp {
         let Some(o) = &self.salida else { return vec![] };
         let e = o.current_scale().fractional_scale();
         let mut l: Vec<Trozo<R>> = self.encendido.as_ref().map_or_else(Vec::new, |x| x.trozos(r, e));
+        l.extend(self.trozo_volver(r, e));
         let mut pon = |s: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface, p: Point<i32, Logical>| {
             // Primero sus menús, que van encima.
             for (g, q) in PopupManager::popups_for_surface(s) {
@@ -87,6 +88,126 @@ impl Comp {
             }
         }
         l
+    }
+    /// La flecha que sigue al dedo al volver.
+    fn trozo_volver<R: Renderer + ImportAll + ImportMem>(&self, r: &mut R, e: f64) -> Option<Trozo<R>> where R::TextureId: Clone + Texture + Send + 'static {
+        use crate::volver::{Flechas, LADO};
+        let g = self.gesto_atras.as_ref().filter(|g| g.activo())?;
+        let mut f = self.flechas.borrow_mut();
+        if !f.as_ref().is_some_and(|f| f.sirve(e)) {
+            *f = Some(Flechas::nuevas(e));
+        }
+        let (m, x) = (f64::from(LADO) / 2.0, g.asoma());
+        let x = if g.der { self.todo().size.to_f64().w - x } else { x };
+        let q = Point::<f64, Logical>::from((x - m, g.y - m)).to_physical(e).to_i32_round::<i32>().to_f64();
+        let px = f64::from((f64::from(LADO) * e) as i32);
+        MemoryRenderBufferRenderElement::from_buffer(r, q, f.as_ref()?.de(g), None, Some(Rectangle::from_size((px, px).into())), Some(Size::from((LADO, LADO))), Kind::Unspecified).ok().map(Trozo::Propio)
+    }
+    /// Elementos para GPU con Dual-Kawase blur detrás de capas que pidieron `libilos_surface_effects_v1`.
+    /// Si ninguna capa visible pide blur, devuelve exactamente `elementos()` sin pases extra.
+    pub fn elementos_gles(&mut self, r: &mut GlesRenderer) -> Vec<crate::efectos::TrozoGles> {
+        use crate::efectos::{elemento_cristal, generar_fondo_blur, TrozoGles};
+        use smithay::reexports::wayland_server::Resource;
+
+        let Some(o) = self.salida.clone() else { return vec![] };
+        let m = self.capas_ahora();
+        let llena = self.tarea().is_some_and(|t| t.llena);
+
+        let hay_blur = m.iter().any(|(k, x, _)| {
+            (*k == Layer::Overlay || (*k == Layer::Top && !llena))
+                && self
+                    .efectos
+                    .de(&x.wl_surface().id())
+                    .is_some_and(|ef| ef.blur_radio > 0.0)
+        });
+
+        if !hay_blur {
+            return self.elementos(r).into_iter().map(TrozoGles::Normal).collect();
+        }
+
+        let e = o.current_scale().fractional_scale();
+        // 1. Construimos los elementos inferiores (apps activas + Bottom + Background)
+        let mut fondo: Vec<Trozo<GlesRenderer>> = vec![];
+        let pon_en = |r: &mut GlesRenderer,
+                      dest: &mut Vec<Trozo<GlesRenderer>>,
+                      s: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+                      p: Point<i32, Logical>| {
+            for (g, q) in PopupManager::popups_for_surface(s) {
+                let d = (p + q - g.geometry().loc).to_f64().to_physical(e).to_i32_round::<i32>();
+                dest.extend(
+                    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                        r, g.wl_surface(), d, e, 1.0, Kind::Unspecified,
+                    )
+                    .into_iter()
+                    .map(Trozo::App),
+                );
+            }
+            dest.extend(
+                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                    r,
+                    s,
+                    p.to_f64().to_physical(e).to_i32_round::<i32>(),
+                    e,
+                    1.0,
+                    Kind::Unspecified,
+                )
+                .into_iter()
+                .map(Trozo::App),
+            );
+        };
+
+        for t in self.visibles().into_iter().rev() {
+            if let Some(x) = t.v.toplevel() {
+                pon_en(r, &mut fondo, x.wl_surface(), self.sitio(t).loc - t.v.geometry().loc);
+            }
+        }
+        for k in [Layer::Bottom, Layer::Background] {
+            for (_, x, g) in m.iter().filter(|x| x.0 == k) {
+                pon_en(r, &mut fondo, x.wl_surface(), *g);
+            }
+        }
+
+        // 2. Generamos la textura ½-resolución con Dual-Kawase blur una sola vez por cuadro
+        let radio = m.iter().filter_map(|(_, x, _)| self.efectos.de(&x.wl_surface().id())).fold(0.0f32, |a, ef| a.max(ef.blur_radio));
+        let tex_blur = generar_fondo_blur(r, &mut self.efectos, &fondo, &o, radio);
+
+        let mut out: Vec<TrozoGles> = self
+            .encendido
+            .as_ref()
+            .map_or_else(Vec::new, |x| x.trozos(r, e))
+            .into_iter()
+            .map(TrozoGles::Normal)
+            .collect();
+        out.extend(self.trozo_volver(r, e).map(TrozoGles::Normal));
+
+        // 3. Capas superiores: si una capa pidió blur, insertamos el panel de cristal justo detrás
+        let lmap = layer_map_for_output(&o);
+        for k in [Layer::Overlay, Layer::Top] {
+            if k == Layer::Overlay || !llena {
+                for (_, x, g) in m.iter().filter(|x| x.0 == k) {
+                    let mut capa_elems = vec![];
+                    pon_en(r, &mut capa_elems, x.wl_surface(), *g);
+                    out.extend(capa_elems.into_iter().map(TrozoGles::Normal));
+
+                    if let Some(ef) = self.efectos.de(&x.wl_surface().id()).filter(|ef| ef.blur_radio > 0.0) {
+                        if let (Some(tex), Some(progs), Some(geom)) = (
+                            tex_blur.as_ref(),
+                            self.efectos.programas.as_ref(),
+                            lmap.layer_geometry(x),
+                        ) {
+                            if let Some(cristal) = elemento_cristal(r, tex, progs.cristal.clone(), geom, &o, ef) {
+                                out.push(TrozoGles::Cristal(cristal));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        drop(lmap);
+
+        // 4. Capas inferiores al final (en Smithay el orden de la lista va de arriba hacia abajo)
+        out.extend(fondo.into_iter().map(TrozoGles::Normal));
+        out
     }
     /// La pantalla tal como se ve, en memoria: BGRX, filas de arriba abajo.
     pub fn retrato<R, B>(&self, r: &mut R, de: De) -> Option<(Size<i32, Physical>, Vec<u8>)>

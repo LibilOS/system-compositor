@@ -1,6 +1,7 @@
 //! Compositor de LibilOS. Una app a la vez ocupa la pantalla; la Shell se dibuja encima con capas.
 //! Uso: libilos-compositor [-C config.ini] -E ORDEN
 mod dibujo;
+mod efectos;
 mod encendido;
 mod marca;
 mod campos;
@@ -11,6 +12,7 @@ mod letra;
 mod pantalla;
 mod protocolos;
 mod virtual_;
+mod volver;
 use estado::Comp;
 use smithay::reexports::{calloop::{generic::Generic, EventLoop, Interest, Mode, PostAction}, wayland_server::Display};
 use std::{collections::HashMap, process::Command, sync::Arc, time::Duration};
