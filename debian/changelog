@@ -1,3 +1,12 @@
+libilos-compositor (0.1.16) trixie; urgency=medium
+
+  * Escritorio: las ventanas se acoplan a los lados y arriba, con sombra, cursor según lo que hay debajo y barra clara u oscura.
+  * Escritorio: atajos con Super y Alt desde un teclado.
+  * Una app traída desde el teléfono vuelve a dibujar y cambia de tamaño.
+  * Al duplicar, los avisos sobre una app no salen en la otra pantalla.
+
+ -- LibilOS <libilos@localhost>  Sat, 02 Jan 2027 01:51:32 -0600
+
 libilos-compositor (0.1.15) trixie; urgency=medium
 
   * Avisa a las apps cuando dejan de verse, también tapadas por la pantalla de inicio o con la pantalla apagada: devuelven su memoria gráfica.
