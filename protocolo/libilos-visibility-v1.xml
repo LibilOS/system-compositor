@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="libilos_visibility_v1">
+  <copyright>
+    Copyright (C) 2027 LibilOS.
+    SPDX-License-Identifier: GPL-3.0-or-later
+  </copyright>
+  <interface name="libilos_visibility_manager_v1" version="1">
+    <description summary="Avisa a una app de si se ve">
+      winit no traduce el estado «suspended» de xdg_toplevel. Con esto una app sabe cuándo puede soltar memoria.
+    </description>
+    <request name="get_visibility">
+      <arg name="id" type="new_id" interface="libilos_visibility_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+  <interface name="libilos_visibility_v1" version="1">
+    <event name="changed">
+      <description summary="1 si la ventana se ve, 0 si quedó oculta un rato"/>
+      <arg name="visible" type="uint"/>
+    </event>
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>

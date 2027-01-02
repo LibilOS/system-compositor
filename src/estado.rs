@@ -2,7 +2,7 @@
 use crate::{escritorio::{Canal, Escritorio, Marco}, pantalla::Pantalla, protocolos::{Copia, Salidas, Tareas}};
 use smithay::{
     delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_input_method_manager, delegate_kde_decoration, delegate_layer_shell, delegate_output, delegate_presentation, delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter, delegate_virtual_keyboard_manager, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
-    backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
+    backend::{allocator::dmabuf::Dmabuf, renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state}},
     desktop::{find_popup_root_surface, layer_map_for_output, LayerSurface, PopupKind, PopupManager, Window, WindowSurfaceType},
     input::{keyboard::XkbConfig, pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
     output::Output,
@@ -44,6 +44,13 @@ pub struct Comp {
     pub salida: Option<Output>,
     pub pantalla: Pantalla,
     pub encendida: bool,
+    /// Desde cuándo no se ve ninguna app, porque la Shell las tapa o la pantalla está apagada, y si ya descansan.
+    pub tapa_desde: Option<std::time::Instant>,
+    pub tapada: bool,
+    pub vistas: crate::vista::Vistas,
+    /// Último reparto de lugares y última señal a las ocultas.
+    pub acomodo: std::time::Instant,
+    pub despide: std::time::Instant,
     pub encendido: Option<crate::encendido::Encendido>,
     pub sucia: bool,
     /// Lo mismo, para el escritorio.
@@ -90,11 +97,12 @@ impl Comp {
         seat.add_touch();
         let primaria = PrimarySelectionState::new::<Self>(&dh);
         crate::protocolos::anunciar(&dh);
+        crate::vista::anunciar(&dh);
         Ok(Self {
             comp: CompositorState::new::<Self>(&dh), xdg: XdgShellState::new::<Self>(&dh), capas: WlrLayerShellState::new::<Self>(&dh), shm: ShmState::new::<Self>(&dh, vec![]), dmabuf: DmabufState::new(),
             datos: DataDeviceState::new::<Self>(&dh), control: DataControlState::new::<Self, _>(&dh, Some(&primaria), |_| true), primaria, activacion: XdgActivationState::new::<Self>(&dh), marcos: KdeDecorationState::new::<Self>(&dh, smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode::Server),
             _otros: (OutputManagerState::new_with_xdg_output::<Self>(&dh), XdgDecorationState::new::<Self>(&dh), FractionalScaleManagerState::new::<Self>(&dh), ViewporterState::new::<Self>(&dh), TextInputManagerState::new::<Self>(&dh), InputMethodManagerState::new::<Self, _>(&dh, |_| true), VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true), CursorShapeManagerState::new::<Self>(&dh), PresentationState::new::<Self>(&dh, libc::CLOCK_MONOTONIC as u32)),
-            dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, encendido: None, sucia: true, sucia_e: false, escritorio: None, canal: Canal::default(), activa_e: None, mando: false, gesto_atras: None, flechas: Default::default(), tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(), efectos: crate::efectos::Efectos::default(),
+            dh, bucle, fin, inicio: std::time::Instant::now(), salida: None, pantalla: Pantalla::Ninguna, encendida: true, tapa_desde: None, tapada: false, vistas: Default::default(), acomodo: std::time::Instant::now(), despide: std::time::Instant::now(), encendido: None, sucia: true, sucia_e: false, escritorio: None, canal: Canal::default(), activa_e: None, mando: false, gesto_atras: None, flechas: Default::default(), tareas: vec![], activa: None, sigue_id: 0, globos: PopupManager::default(), agarrados: vec![], seat, asientos, copias: vec![], lista: Tareas::default(), salidas: Salidas::default(), efectos: crate::efectos::Efectos::default(),
         })
     }
     pub fn repasar(&mut self) {
@@ -157,6 +165,7 @@ impl Comp {
         Rectangle::new((z.loc.x + (z.size.w - s.0) / 2, z.loc.y + (z.size.h - s.1) / 2).into(), s.into())
     }
     pub fn acomodar(&mut self) {
+        self.acomodo = std::time::Instant::now();
         let activa = self.activa;
         for t in &self.tareas {
             let Some(x) = t.v.toplevel() else { continue };
@@ -177,6 +186,8 @@ impl Comp {
             }
             let z = if t.llena { self.todo() } else if self.es_android(t) { self.libre_sin_teclado() } else { self.libre() };
             let hija = x.parent().is_some();
+            // Antes de tomar su estado: también lo consulta.
+            let oculta = self.oculta(t);
             x.with_pending_state(|s| {
                 s.size = (!hija).then_some(z.size);
                 s.bounds = Some(z.size);
@@ -185,13 +196,56 @@ impl Comp {
                 if activa == Some(t.id) { s.states.set(X::Activated) } else { s.states.unset(X::Activated) };
                 // Detrás de otra app no se ve: deja de dibujar y puede soltar memoria. Su último cuadro sirve para Recientes.
                 // Nunca antes de su primera imagen: se quedaría esperando a verse para poder aparecer.
-                if t.lista && activa != Some(t.id) && !hija { s.states.set(X::Suspended) } else { s.states.unset(X::Suspended) };
+                if oculta { s.states.set(X::Suspended) } else { s.states.unset(X::Suspended) };
             });
             if x.is_initial_configure_sent() {
                 x.send_pending_configure();
             }
         }
         (self.sucia, self.sucia_e) = (true, true);
+        self.avisar_vistas();
+    }
+    /// Nadie la ve: otra app o la Shell la tapan, o está minimizada en el escritorio.
+    pub fn oculta(&self, t: &Tarea) -> bool {
+        match &t.marco {
+            Some(m) => t.lista && m.mini,
+            None => t.lista && (self.activa != Some(t.id) || self.tapada) && t.v.toplevel().is_some_and(|x| x.parent().is_none()),
+        }
+    }
+    /// Una capa de la Shell que tapa toda la pantalla.
+    fn cubierta(&self) -> bool {
+        let Some(z) = self.salida.as_ref().and_then(|o| layer_map_for_output(o).layers().next().map(|_| self.todo())) else { return false };
+        self.capas_ahora().iter().filter(|x| matches!(x.0, Layer::Top | Layer::Overlay)).any(|(_, l, g)| {
+            with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some() && s.opaque_regions().is_some_and(|r| r.iter().any(|r| Rectangle::new(r.loc + *g, r.size).contains_rect(z)))).unwrap_or(false)
+        })
+    }
+    /// Las recién ocultas reciben unas señales más: sin ellas, soltar su última imagen las deja esperando, congeladas.
+    fn despedir(&mut self) {
+        let (ahora, ms) = (std::time::Instant::now(), std::time::Duration::from_millis);
+        if ahora - self.acomodo > ms(4000) || ahora - self.despide < ms(200) {
+            return;
+        }
+        self.despide = ahora;
+        let Some(o) = self.salida.clone() else { return };
+        let ve: Vec<u32> = if self.tapada { vec![] } else { self.visibles().iter().map(|t| t.id).collect() };
+        for t in self.tareas.iter().filter(|t| t.marco.is_none() && !ve.contains(&t.id)) {
+            t.v.send_frame(&o, self.inicio.elapsed(), None, |_, _| Some(o.clone()));
+        }
+    }
+    /// Tras un momento tapadas, las apps descansan y pueden devolver memoria. Al destaparse, vuelven en seguida.
+    pub fn revisar_tapada(&mut self) {
+        let si = !self.encendida || self.cubierta();
+        if !si {
+            self.tapa_desde = None;
+        } else if self.tapa_desde.is_none() {
+            self.tapa_desde = Some(std::time::Instant::now());
+        }
+        let descansa = self.tapa_desde.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(2));
+        if descansa != self.tapada {
+            self.tapada = descansa;
+            self.acomodar();
+        }
+        self.despedir();
     }
     /// Pone delante una ventana, cada una en su pantalla.
     pub fn activar(&mut self, id: Option<u32>) {

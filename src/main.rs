@@ -12,6 +12,7 @@ mod letra;
 mod pantalla;
 mod protocolos;
 mod virtual_;
+mod vista;
 mod volver;
 use estado::Comp;
 use smithay::reexports::{calloop::{generic::Generic, EventLoop, Interest, Mode, PostAction}, wayland_server::Display};

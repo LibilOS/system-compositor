@@ -364,7 +364,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libilos-compositor"
-version = "0.1.0"
+version = "0.1.15"
 dependencies = [
  "libc",
  "smithay",

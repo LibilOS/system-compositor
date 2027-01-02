@@ -264,7 +264,8 @@ impl Comp {
         let Some(o) = &self.salida else { return };
         let t = self.inicio.elapsed();
         let mut fb = OutputPresentationFeedback::new(o);
-        for x in self.visibles() {
+        // Tapada por la Shell no prepara imágenes que nadie verá.
+        for x in if self.tapada { vec![] } else { self.visibles() } {
             x.v.send_frame(o, t, None, |_, _| Some(o.clone()));
             x.v.take_presentation_feedback(&mut fb, |_, _| Some(o.clone()), |_, _| wp_presentation_feedback::Kind::Vsync);
         }

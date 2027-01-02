@@ -1,3 +1,10 @@
+libilos-compositor (0.1.15) trixie; urgency=medium
+
+  * Avisa a las apps cuando dejan de verse, también tapadas por la pantalla de inicio o con la pantalla apagada: devuelven su memoria gráfica.
+  * Una app recién oculta ya no se queda congelada al soltar su última imagen.
+
+ -- LibilOS <libilos@localhost>  Sat, 02 Jan 2027 01:11:34 -0600
+
 libilos-compositor (0.1.14) trixie; urgency=medium
 
   * Las apps que no se ven reciben el aviso: dejan de dibujar y sueltan memoria.

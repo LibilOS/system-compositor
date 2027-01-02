@@ -152,6 +152,7 @@ fn avisar_listo() {
 impl Comp {
     pub fn pintar(&mut self) {
         self.seguir_encendido();
+        self.revisar_tapada();
         // Una copia «con cambios» espera sin gastar: solo se dibuja si algo cambió o si alguien la quiere ya.
         if self.escritorio.is_some() {
             // Nadie copia: las apps siguen, pero despacio.
